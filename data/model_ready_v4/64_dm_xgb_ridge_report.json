@@ -1,0 +1,40 @@
+{
+  "xgboost_realista": {
+    "R2_log": 0.8886
+  },
+  "ridge_ar": {
+    "R2_log": 0.8622,
+    "alpha": 1000.0
+  },
+  "delta_R2_log_xgb_menos_ridge": 0.0264,
+  "dm_pointwise": {
+    "DM_stat": 13.3795,
+    "p_value": 0.0,
+    "p_value_str": "0.0000",
+    "d_bar": 0.106655,
+    "h": 4,
+    "n": 16029,
+    "A_melhor": true
+  },
+  "dm_weekly_aggregate": {
+    "DM_stat": 2.4595,
+    "p_value": 0.013911392347095708,
+    "p_value_str": "0.0139",
+    "n_semanas": 117,
+    "A_melhor": true
+  },
+  "bootstrap_blocos": {
+    "n_boot": 5000,
+    "n_blocks": 411,
+    "delta_R2_log": {
+      "mean": 0.0265,
+      "median": 0.0266,
+      "ci_95": [
+        0.0216,
+        0.0312
+      ],
+      "pct_positivo": 100.0
+    }
+  },
+  "tempo_total_s": 442.8
+}
