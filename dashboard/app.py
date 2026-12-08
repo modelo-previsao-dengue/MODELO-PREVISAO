@@ -827,7 +827,7 @@ def main():
         f'</div>',
         unsafe_allow_html=True)
     if sel_ano == TODOS or (sel_ano.isdigit() and int(sel_ano) < 2024):
-        st.info("Este periodo inclui anos de treino ou validação: ali o gráfico mostra o ajuste do modelo, "
+        st.info("Este período inclui anos de treino ou validação: ali o gráfico mostra o ajuste do modelo, "
                 "não previsão. As previsões avaliadas no TCC são as de 2024 a 2026.")
 
     t1, t2, t3, t4 = st.tabs(["Painel", "Regiões", "Análise", "Sobre"])
@@ -927,7 +927,7 @@ def main():
         with col_table:
             high = latest[latest["pred_risco"]>=2].nlargest(20, "pred_notif").copy()
             if high.empty:
-                st.info("Nenhum alerta Alto ou Muito alto no periodo selecionado.")
+                st.info("Nenhum alerta Alto ou Muito alto no período selecionado.")
             else:
                 card_title("Top alertas")
                 tbl = high[["cod_mesorregiao","uf","pred_notif","pred_label","pct_limiar"]].copy()
@@ -993,7 +993,7 @@ def main():
                 '<p class="explore-title">Explore uma mesorregião</p>'
                 '<p class="explore-desc">'
                 'Selecione uma das 137 mesorregiões no campo acima para ver previsões detalhadas, '
-                'série temporal e faixas de risco por semana epidemiologica.</p>'
+                'série temporal e faixas de risco por semana epidemiológica.</p>'
                 '</div>',
                 unsafe_allow_html=True)
             sec(f"Maior risco previsto na última semana com dados ({_ult})")
@@ -1166,7 +1166,7 @@ def main():
         st.plotly_chart(fig_sc, use_container_width=True)
 
         # ── Evolução Nacional ──
-        sec("Total de casos no Brasil por semana")
+        sec("Total de notificações no Brasil por semana")
         st.markdown(
             '<p class="dc-subtle">'
             'Soma de todas as mesorregiões por semana. Sólida = real, tracejada vermelha = previsto, '
@@ -1308,8 +1308,8 @@ def main():
                 sec("Validação Walk-Forward (variantes, 266 atributos)")
                 st.markdown(
                     '<p class="dc-subtle">'
-                    'Simulação de uso real: o modelo e treinado com dados até um ano e testado no seguinte, '
-                    'avancando progressivamente.</p>',
+                    'Simulação de uso real: o modelo é treinado com dados até um ano e testado no seguinte, '
+                    'avançando progressivamente.</p>',
                     unsafe_allow_html=True)
                 wfr = []
                 for v in ["A","B","C"]:
@@ -1337,7 +1337,7 @@ def main():
                 st.markdown(
                     '<p class="dc-subtle">'
                     'Quais dados mais influenciam a previsão do modelo? '
-                    'Barras maiores indicam variáveis com maior peso na decisao.</p>',
+                    'Barras maiores indicam variáveis com maior peso na decisão.</p>',
                     unsafe_allow_html=True)
                 _feat_names = {
                     "notificacoes": "Notificações da semana atual",
@@ -1349,11 +1349,11 @@ def main():
                     "notificacoes_lag_8w": "Notificações (8 sem. atrás)",
                     "notificacoes_diff_1w": "Variação semanal de casos",
                     "notificacoes_pct_change_1w": "Variação % semanal",
-                    "notificacoes_media_movel_2_4w": "Media movel 2-4 sem.",
-                    "notificacoes_media_movel_4_8w": "Media movel 4-8 sem.",
+                    "notificacoes_media_movel_2_4w": "Média móvel 2-4 sem.",
+                    "notificacoes_media_movel_4_8w": "Média móvel 4-8 sem.",
                     "week_of_year_cos": "Sazonalidade (cosseno)",
                     "week_of_year_sin": "Sazonalidade (seno)",
-                    "qt_confirmados_provaveis": "Casos confirmados/provaveis",
+                    "qt_confirmados_prováveis": "Casos confirmados/prováveis",
                     "prop_confirmado_provavel": "Proporção confirmados",
                     "atraso_notificacao_medio_dias": "Atraso médio notificação",
                     "prop_raca_parda": "Proporção raça parda",
@@ -1386,7 +1386,7 @@ def main():
             'Previsões de notificações e nível de risco <b>4 semanas à frente</b> nas '
             '<b>137 mesorregiões</b> brasileiras, com dados reais do SINAN e do INMET.</p>'
             '<div class="about-stats">'
-            '<div class="about-stat"><div class="about-stat-n">188.512</div><div class="about-stat-l">Mesorregiao-semanas</div></div>'
+            '<div class="about-stat"><div class="about-stat-n">188.512</div><div class="about-stat-l">Mesorregião-semanas</div></div>'
             '<div class="about-stat"><div class="about-stat-n">2000–2026</div><div class="about-stat-l">Cobertura</div></div>'
             '<div class="about-stat"><div class="about-stat-n">137</div><div class="about-stat-l">Mesorregiões</div></div>'
             '<div class="about-stat"><div class="about-stat-n">203</div><div class="about-stat-l">Atributos (realista)</div></div>'
@@ -1447,8 +1447,8 @@ def main():
             '<div class="about-mc"><div class="about-mc-v">0,650</div><div class="about-mc-k">F1 persistência</div></div>'
             '<div class="about-mc"><div class="about-mc-v">0,456</div><div class="about-mc-k">F1 classificador</div></div>'
             '</div>'
-            '<p style="font-size:.72rem;color:var(--muted);margin-top:.3rem">"Muito alto" e relativo ao histórico da mesorregião, '
-            'não usa o canal endêmico da vigilancia.</p>'
+            '<p style="font-size:.72rem;color:var(--muted);margin-top:.3rem">"Muito alto" é relativo ao histórico da mesorregião, '
+            'não usa o canal endêmico da vigilância.</p>'
             '</div>'
 
             '<div class="dc-card">'
