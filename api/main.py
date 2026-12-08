@@ -1,257 +1,201 @@
 """
-FastAPI for dengue prediction — serves XGBoost models (DF and Nacional).
+API de previsão de notificações de dengue por mesorregião (modelo realista do TCC 2).
 
-Usage:
-    uvicorn api.main:app --reload --port 8000
+Serve o mesmo modelo do painel e dos testes de paridade (modelo_realista.py):
+XGBoost da variante B, 203 atributos disponíveis na semana da previsão,
+R² log 0,889 no teste (2024–2026). O nível de risco vem da regressão com
+limiares P50/P75/P90 de cada mesorregião no treino (F1 macro 0,722).
+
+Uso:
+    python3 -m uvicorn api.main:app --port 8000
 """
-from pathlib import Path
-from typing import Optional
+from __future__ import annotations
 
-import numpy as np
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal, Optional
+
 import pandas as pd
-import xgboost as xgb
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Path as PathParam, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-MODELS_DIR = PROJECT_ROOT / "models"
+RAIZ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RAIZ))
+import modelo_realista as mr  # noqa: E402
+
+ARQ_NOMES = RAIZ / "data" / "model_ready_v3" / "municipio_mesorregiao.csv"
+ARQ_CACHE = RAIZ / "dashboard" / "data" / "predictions_realista.parquet"
+
+UF = {
+    11: "RO", 12: "AC", 13: "AM", 14: "RR", 15: "PA", 16: "AP", 17: "TO",
+    21: "MA", 22: "PI", 23: "CE", 24: "RN", 25: "PB", 26: "PE", 27: "AL",
+    28: "SE", 29: "BA", 31: "MG", 32: "ES", 33: "RJ", 35: "SP",
+    41: "PR", 42: "SC", 43: "RS", 50: "MS", 51: "MT", 52: "GO", 53: "DF",
+}
+
+estado: dict = {}
+
+
+def _carregar() -> None:
+    """Calcula as previsões de todas as semanas uma vez, na inicialização."""
+    if (mr.SPLITS / "train.parquet").exists():
+        prev = mr.previsoes_completas().copy()
+    else:
+        prev = pd.read_parquet(ARQ_CACHE)
+    prev["uf"] = (prev["cod_mesorregiao"] // 100).map(UF)
+    nomes = {}
+    if ARQ_NOMES.exists():
+        tab = pd.read_csv(ARQ_NOMES).drop_duplicates("cod_mesorregiao")
+        nomes = dict(zip(tab["cod_mesorregiao"], tab["nome_mesorregiao"]))
+    prev["nome"] = prev["cod_mesorregiao"].map(nomes).fillna("")
+    estado["prev"] = prev
+
+
+@asynccontextmanager
+async def ciclo(_app: FastAPI):
+    _carregar()
+    yield
+
 
 app = FastAPI(
-    title="Dengue Forecast API",
-    description="Previsão de notificações e nível de risco de dengue por município",
-    version="1.0.0",
+    title="DengueCast API",
+    description="Previsão de notificações de dengue 4 semanas à frente e nível de risco, "
+                "por mesorregião, com o modelo realista do TCC 2.",
+    version="2.0.0",
+    lifespan=ciclo,
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
 
-CLASS_LABELS = {0: "baixo", 1: "medio", 2: "alto", 3: "surto"}
-RISK_COLORS = {0: "#4CAF50", 1: "#FFC107", 2: "#FF9800", 3: "#F44336"}
-
-models: dict = {}
-df_test: Optional[pd.DataFrame] = None
-meta_cols = ["ibge_municipio", "ano", "semana_epidemiologica"]
-target_reg = "notificacoes_t4"
-target_cls = "risco_surto_t4"
+Conjunto = Literal["treino", "validação", "teste", "todos"]
 
 
-def load_models():
-    global models, df_test
-
-    nac_reg_path = MODELS_DIR / "nacional" / "xgb_reg_nacional.ubj"
-    nac_cls_path = MODELS_DIR / "nacional" / "xgb_cls_nacional.ubj"
-
-    if nac_reg_path.exists():
-        m = xgb.XGBRegressor()
-        m.load_model(str(nac_reg_path))
-        models["reg_nacional"] = m
-
-    if nac_cls_path.exists():
-        m = xgb.XGBClassifier()
-        m.load_model(str(nac_cls_path))
-        models["cls_nacional"] = m
-
-    test_path = DATA_DIR / "model_ready" / "test.parquet"
-    if test_path.exists():
-        df_test = pd.read_parquet(test_path)
+class Previsao(BaseModel):
+    cod_mesorregiao: int
+    mesorregiao: str
+    uf: str
+    ano: int
+    semana_epidemiologica: int
+    notificacoes_previstas: float
+    notificacoes_reais: float
+    risco: str
+    risco_nivel: int
+    risco_cor: str
+    conjunto: str
 
 
-@app.on_event("startup")
-def startup():
-    load_models()
-
-
-def get_features(df):
-    drop = [c for c in meta_cols + [target_reg, target_cls] if c in df.columns]
-    return df.drop(columns=drop)
-
-
-class PredictionResponse(BaseModel):
-    ibge_municipio: str
+class Alerta(BaseModel):
+    cod_mesorregiao: int
+    mesorregiao: str
+    uf: str
     ano: int
     semana_epidemiologica: int
     notificacoes_previstas: float
     risco: str
     risco_nivel: int
-    risco_cor: str
+    limiar_muito_alto: float
+    conjunto: str
 
 
-class AlertResponse(BaseModel):
-    ibge_municipio: str
-    municipio_nome: Optional[str] = None
-    uf: Optional[str] = None
-    semana: int
-    ano: int
-    notificacoes_previstas: float
-    risco: str
-    risco_nivel: int
+class Mesorregiao(BaseModel):
+    cod_mesorregiao: int
+    mesorregiao: str
+    uf: str
+    media_notificacoes_teste: float
+    max_notificacoes_teste: float
 
 
-class MunicipioStats(BaseModel):
-    ibge_municipio: str
-    total_test_rows: int
-    media_notificacoes: float
-    max_notificacoes: float
-    pct_surto: float
-
-
-UF_MAP = {
-    "11": "RO", "12": "AC", "13": "AM", "14": "RR", "15": "PA",
-    "16": "AP", "17": "TO", "21": "MA", "22": "PI", "23": "CE",
-    "24": "RN", "25": "PB", "26": "PE", "27": "AL", "28": "SE",
-    "29": "BA", "31": "MG", "32": "ES", "33": "RJ", "35": "SP",
-    "41": "PR", "42": "SC", "43": "RS", "50": "MS", "51": "MT",
-    "52": "GO", "53": "DF",
-}
+def _linha_previsao(r) -> Previsao:
+    n = int(r.pred_risco)
+    return Previsao(
+        cod_mesorregiao=int(r.cod_mesorregiao), mesorregiao=r.nome, uf=r.uf or "",
+        ano=int(r.ano), semana_epidemiologica=int(r.semana_epidemiologica),
+        notificacoes_previstas=round(float(r.pred_notif), 1),
+        notificacoes_reais=float(getattr(r, mr.ALVO)),
+        risco=mr.RISCO_API[n], risco_nivel=n, risco_cor=mr.RISCO_COR[n], conjunto=r.conjunto,
+    )
 
 
 @app.get("/")
-def root():
+def raiz():
+    prev = estado["prev"]
     return {
-        "service": "Dengue Forecast API",
-        "models_loaded": list(models.keys()),
-        "test_rows": len(df_test) if df_test is not None else 0,
+        "servico": "DengueCast API",
+        "modelo": "realista (XGBoost, variante B, 203 atributos)",
+        "metricas_teste": {"R2_log": mr.METRICAS_TCC["R2_log"],
+                           "F1_macro_alertas": mr.METRICAS_TCC["F1_macro_alertas"]},
+        "periodos": {"treino": "2001–2022", "validação": "2023", "teste": "2024–2026"},
+        "niveis_de_risco": mr.RISCO_API,
+        "mesorregioes": int(prev["cod_mesorregiao"].nunique()),
     }
 
 
-@app.get("/predict/{ibge_municipio}", response_model=list[PredictionResponse])
-def predict(
-    ibge_municipio: str,
+@app.get("/predict/{cod_mesorregiao}", response_model=list[Previsao])
+def prever(
+    cod_mesorregiao: int = PathParam(..., description="Código IBGE da mesorregião (4 dígitos, ex.: 5301 = DF)"),
     ano: Optional[int] = None,
-    semana: Optional[int] = None,
+    semana: Optional[int] = Query(None, ge=1, le=53),
+    conjunto: Conjunto = Query("teste", description="Período: teste (padrão), validação, treino ou todos"),
 ):
-    if df_test is None:
-        raise HTTPException(500, "Test data not loaded")
-    if "reg_nacional" not in models:
-        raise HTTPException(500, "Nacional regression model not loaded")
-
-    mask = df_test["ibge_municipio"] == ibge_municipio
-    if ano:
-        mask &= df_test["ano"] == ano
-    if semana:
-        mask &= df_test["semana_epidemiologica"] == semana
-
-    subset = df_test[mask]
-    if len(subset) == 0:
-        raise HTTPException(404, f"No data for municipality {ibge_municipio}")
-
-    X = get_features(subset)
-    pred_log = models["reg_nacional"].predict(X)
-    pred_orig = np.expm1(np.maximum(pred_log, 0))
-
-    if "cls_nacional" in models:
-        pred_cls = models["cls_nacional"].predict(X)
-    else:
-        pred_cls = np.where(pred_orig <= 1, 0, np.where(pred_orig <= 5, 1, np.where(pred_orig <= 20, 2, 3)))
-
-    results = []
-    for i, (_, row) in enumerate(subset.iterrows()):
-        nivel = int(pred_cls[i])
-        results.append(PredictionResponse(
-            ibge_municipio=ibge_municipio,
-            ano=int(row["ano"]),
-            semana_epidemiologica=int(row["semana_epidemiologica"]),
-            notificacoes_previstas=round(float(pred_orig[i]), 1),
-            risco=CLASS_LABELS[nivel],
-            risco_nivel=nivel,
-            risco_cor=RISK_COLORS[nivel],
-        ))
-
-    return results
+    prev = estado["prev"]
+    sub = prev[prev["cod_mesorregiao"] == cod_mesorregiao]
+    if sub.empty:
+        raise HTTPException(404, "mesorregião não encontrada")
+    if conjunto != "todos":
+        sub = sub[sub["conjunto"] == conjunto]
+    if ano is not None:
+        sub = sub[sub["ano"] == ano]
+    if semana is not None:
+        sub = sub[sub["semana_epidemiologica"] == semana]
+    if sub.empty:
+        raise HTTPException(404, "sem dados para esse filtro; o período padrão é o teste (2024–2026). "
+                                 "Para outros anos, use conjunto=todos")
+    sub = sub.sort_values(["ano", "semana_epidemiologica"])
+    return [_linha_previsao(r) for r in sub.itertuples(index=False)]
 
 
-@app.get("/alerts", response_model=list[AlertResponse])
-def alerts(
-    min_risk: int = Query(2, ge=0, le=3, description="Minimum risk level (0=baixo, 3=surto)"),
+@app.get("/alerts", response_model=list[Alerta])
+def alertas(
+    min_risk: int = Query(3, ge=0, le=3, description="Nível mínimo: 0 baixo, 1 moderado, 2 alto, 3 muito alto (padrão)"),
     ano: Optional[int] = None,
-    semana: Optional[int] = None,
     uf: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
 ):
-    if df_test is None or "reg_nacional" not in models:
-        raise HTTPException(500, "Models or data not loaded")
+    """Mesorregiões em alerta na última semana disponível do teste (ou do `ano` informado).
 
-    subset = df_test.copy()
-    if ano:
-        subset = subset[subset["ano"] == ano]
-    if semana:
-        subset = subset[subset["semana_epidemiologica"] == semana]
+    O campo `conjunto` indica se a semana é do teste (previsão fora da amostra) ou de treino/validação (ajuste).
+    """
+    prev = estado["prev"]
+    sub = prev[prev["conjunto"] == "teste"] if ano is None else prev[prev["ano"] == ano]
     if uf:
-        subset = subset[subset["ibge_municipio"].str[:2].map(UF_MAP) == uf.upper()]
-
-    if len(subset) == 0:
+        sub = sub[sub["uf"] == uf.upper()]
+    if sub.empty:
         return []
-
-    X = get_features(subset)
-    pred_log = models["reg_nacional"].predict(X)
-    pred_orig = np.expm1(np.maximum(pred_log, 0))
-    if "cls_nacional" in models:
-        pred_cls = models["cls_nacional"].predict(X)
-    else:
-        pred_cls = np.where(pred_orig <= 1, 0, np.where(pred_orig <= 5, 1, np.where(pred_orig <= 20, 2, 3)))
-
-    subset = subset.copy()
-    subset["pred_cls"] = pred_cls
-    subset["pred_orig"] = pred_orig
-
-    high_risk = subset[subset["pred_cls"] >= min_risk].nlargest(limit, "pred_orig")
-
-    results = []
-    for _, row in high_risk.iterrows():
-        nivel = int(row["pred_cls"])
-        uf_code = UF_MAP.get(str(row["ibge_municipio"])[:2], "??")
-        results.append(AlertResponse(
-            ibge_municipio=str(row["ibge_municipio"]),
-            uf=uf_code,
-            semana=int(row["semana_epidemiologica"]),
-            ano=int(row["ano"]),
-            notificacoes_previstas=round(float(row["pred_orig"]), 1),
-            risco=CLASS_LABELS[nivel],
-            risco_nivel=nivel,
-        ))
-
-    return results
+    ultima = sub.sort_values(["ano", "semana_epidemiologica"]).groupby("cod_mesorregiao").tail(1)
+    alto = ultima[ultima["pred_risco"] >= min_risk].nlargest(limit, "pred_notif")
+    return [Alerta(
+        cod_mesorregiao=int(r.cod_mesorregiao), mesorregiao=r.nome, uf=r.uf or "",
+        ano=int(r.ano), semana_epidemiologica=int(r.semana_epidemiologica),
+        notificacoes_previstas=round(float(r.pred_notif), 1),
+        risco=mr.RISCO_API[int(r.pred_risco)], risco_nivel=int(r.pred_risco),
+        limiar_muito_alto=round(float(r.p90), 1), conjunto=r.conjunto,
+    ) for r in alto.itertuples(index=False)]
 
 
-@app.get("/municipios", response_model=list[MunicipioStats])
-def municipios(
-    uf: Optional[str] = None,
-    limit: int = Query(50, ge=1, le=500),
-):
-    if df_test is None:
-        raise HTTPException(500, "Test data not loaded")
-
-    subset = df_test
+@app.get("/mesorregioes", response_model=list[Mesorregiao])
+def mesorregioes(uf: Optional[str] = None, limit: int = Query(137, ge=1, le=137)):
+    prev = estado["prev"]
+    t = prev[prev["conjunto"] == "teste"]
     if uf:
-        subset = subset[subset["ibge_municipio"].str[:2].map(UF_MAP) == uf.upper()]
-
-    stats = subset.groupby("ibge_municipio").agg(
-        total_test_rows=(target_reg, "count"),
-        media_notificacoes=(target_reg, "mean"),
-        max_notificacoes=(target_reg, "max"),
-    ).reset_index()
-
-    if target_cls in subset.columns:
-        surto_pct = subset.groupby("ibge_municipio")[target_cls].apply(
-            lambda x: (x >= 3).mean()
-        ).reset_index(name="pct_surto")
-        stats = stats.merge(surto_pct, on="ibge_municipio", how="left")
-    else:
-        stats["pct_surto"] = 0.0
-
-    stats = stats.nlargest(limit, "max_notificacoes")
-    return [MunicipioStats(**row) for row in stats.to_dict("records")]
+        t = t[t["uf"] == uf.upper()]
+    est = (t.groupby(["cod_mesorregiao", "nome", "uf"])[mr.ALVO]
+           .agg(["mean", "max"]).reset_index().nlargest(limit, "max"))
+    return [Mesorregiao(cod_mesorregiao=int(r.cod_mesorregiao), mesorregiao=r.nome, uf=r.uf or "",
+                        media_notificacoes_teste=round(float(r.mean), 1),
+                        max_notificacoes_teste=float(r.max)) for r in est.itertuples(index=False)]
 
 
 @app.get("/health")
-def health():
-    return {
-        "status": "healthy",
-        "models": {k: True for k in models},
-        "data_loaded": df_test is not None,
-    }
+def saude():
+    return {"status": "ok", "modelo": "realista", "linhas": int(len(estado.get("prev", [])))}

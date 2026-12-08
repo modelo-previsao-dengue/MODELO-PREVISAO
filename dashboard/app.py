@@ -1,8 +1,9 @@
 """
-DengueCast — Sistema Preditivo de Surtos de Dengue
+DengueCast — Previsão de notificações de dengue (modelo realista do TCC 2)
 """
 import io
 import json
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -14,15 +15,20 @@ import streamlit as st
 import xgboost as xgb
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import modelo_realista as mr  # noqa: E402
+
 DATA = ROOT / "data" / "model_ready_v4"
 CACHE_DIR = Path(__file__).resolve().parent / "data"
 REG_DIR = ROOT / "models" / "regression_v4"
-CLS_DIR = ROOT / "models" / "classification_v4"
 MAP_PATH = ROOT / "data" / "model_ready_v3" / "municipio_mesorregiao.csv"
 GEO_PATH = ROOT / "data" / "geojson" / "mesorregioes.geojson"
 
-RISK = {0: "Baixo", 1: "Moderado", 2: "Alto", 3: "Surto"}
-RISK_CLR = {"Baixo": "#22c55e", "Moderado": "#eab308", "Alto": "#f97316", "Surto": "#ef4444"}
+RISK = dict(mr.RISCO)
+RISK_CLR = {"Baixo": "#22c55e", "Moderado": "#eab308", "Alto": "#f97316", "Muito alto": "#ef4444"}
+RISK_ORDER = ["Baixo", "Moderado", "Alto", "Muito alto"]
+TESTE = "Teste (2024–2026)"
+TODOS = "Todos (inclui ajuste no treino)"
 UF = {
     11:"RO",12:"AC",13:"AM",14:"RR",15:"PA",16:"AP",17:"TO",
     21:"MA",22:"PI",23:"CE",24:"RN",25:"PB",26:"PE",27:"AL",
@@ -358,7 +364,7 @@ section[data-testid="stSidebar"] .stCaption p {
 .about-tbl tr:hover td { background: var(--surface); }
 .about-tbl .bld { font-weight: 700; color: var(--text); }
 .about-badge { display: inline-flex; padding: .15rem .45rem; border-radius: 5px; font-size: .62rem; font-weight: 700; margin: 0 .1rem; }
-.about-badge.surto { background: var(--danger-soft); color: #dc2626; border: 1px solid #fecaca; }
+.about-badge.muitoalto { background: var(--danger-soft); color: #dc2626; border: 1px solid #fecaca; }
 .about-badge.alto { background: var(--orange-soft); color: #ea580c; border: 1px solid #fed7aa; }
 .about-badge.moderado { background: var(--warning-soft); color: #a16207; border: 1px solid #fef08a; }
 .about-badge.baixo { background: var(--success-soft); color: #16a34a; border: 1px solid #bbf7d0; }
@@ -582,10 +588,10 @@ html { scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
 
 PLOTLY_FONT = "DM Sans, -apple-system, sans-serif"
 
-_RISK_BG = {"Surto": "var(--danger-soft)", "Alto": "var(--orange-soft)",
+_RISK_BG = {"Muito alto": "var(--danger-soft)", "Alto": "var(--orange-soft)",
             "Moderado": "var(--warning-soft)", "Baixo": "var(--success-soft)"}
-_RISK_FG = {"Surto": "#dc2626", "Alto": "#ea580c", "Moderado": "#a16207", "Baixo": "#16a34a"}
-_RISK_BORDER = {"Surto": "#fecaca", "Alto": "#fed7aa", "Moderado": "#fef08a", "Baixo": "#bbf7d0"}
+_RISK_FG = {"Muito alto": "#dc2626", "Alto": "#ea580c", "Moderado": "#a16207", "Baixo": "#16a34a"}
+_RISK_BORDER = {"Muito alto": "#fecaca", "Alto": "#fed7aa", "Moderado": "#fef08a", "Baixo": "#bbf7d0"}
 
 
 def plo(h=380, **kw):
@@ -640,72 +646,39 @@ def load_geojson():
             return json.load(f)
     return None
 
-@st.cache_data
-def load_all_data(var):
-    dfs = []
-    for split in ["train", "val", "test"]:
-        p = DATA / f"splits_{var.lower()}" / f"{split}.parquet"
-        if p.exists():
-            df = pd.read_parquet(p)
-            df["split"] = split
-            dfs.append(df)
-    if not dfs:
-        return None
-    full = pd.concat(dfs, ignore_index=True)
-    full["uf_code"] = full["cod_mesorregiao"] // 100
-    full["uf"] = full["uf_code"].map(UF)
-    return full
+@st.cache_data(show_spinner="Gerando previsões do modelo realista...")
+def load_predictions():
+    """Previsões do modelo realista (variante B, 203 atributos) para todas as semanas.
 
-@st.cache_resource
-def load_models(var, sub):
-    rm = cm = None
-    rp = REG_DIR / f"model_{var}_{sub}.ubj"
-    cp = CLS_DIR / f"model_{var}_{sub}_cls.ubj"
-    if rp.exists():
-        rm = xgb.Booster(); rm.load_model(str(rp))
-    if cp.exists():
-        cm = xgb.Booster(); cm.load_model(str(cp))
-    return rm, cm
-
-@st.cache_data
-def run_predictions(_rm, _cm, df, _var, _sub):
-    feats = _rm.feature_names
-    dm = xgb.DMatrix(df[feats], feature_names=feats)
-    pred_log = _rm.predict(dm)
-    pred_notif = np.maximum(np.expm1(pred_log), 0)
-    probs = _cm.predict(dm)
-    pred_cls = probs.argmax(axis=1)
-    out = df[["cod_mesorregiao","ano","semana_epidemiologica",
-              "notificacoes","uf","notificacoes_t4","risco_surto_t4","split"]].copy()
-    out["pred_notif"] = pred_notif
-    out["pred_risco"] = pred_cls
-    out["pred_label"] = pd.Series(pred_cls).map(RISK).values
-    out["real_label"] = df["risco_surto_t4"].map(RISK).values
-    for i, nm in RISK.items():
-        out[f"p_{nm.lower()}"] = probs[:, i]
-    out["periodo"] = out["ano"].astype(str) + "-S" + out["semana_epidemiologica"].astype(str).str.zfill(2)
-    return out
-
-def _has_train(var):
-    return (DATA / f"splits_{var.lower()}" / "train.parquet").exists()
-
-@st.cache_data
-def load_cached_predictions(var, sub):
-    p = CACHE_DIR / f"predictions_{var}_{sub}.parquet"
-    if not p.exists():
-        return None
-    return pd.read_parquet(p)
+    Com os splits locais, calcula na hora (mesmo código da API e dos testes de paridade);
+    sem eles, lê o cache gerado por scripts/gerar_cache_painel.py.
+    """
+    if (mr.SPLITS / "train.parquet").exists():
+        p = mr.previsoes_completas().copy()
+    else:
+        cache = CACHE_DIR / "predictions_realista.parquet"
+        if not cache.exists():
+            return None
+        p = pd.read_parquet(cache)
+    p["uf_code"] = p["cod_mesorregiao"] // 100
+    p["uf"] = p["uf_code"].map(UF)
+    p["split"] = p["conjunto"].map({"treino": "train", "validação": "val", "teste": "test"})
+    p["pred_label"] = p["pred_risco"].map(RISK)
+    p["real_label"] = p["real_risco"].map(RISK)
+    p["persistencia"] = p["notificacoes"]
+    p["pct_limiar"] = np.where(p["p90"] > 0, p["pred_notif"] / p["p90"] * 100, np.nan)
+    p["periodo"] = p["ano"].astype(str) + "-S" + p["semana_epidemiologica"].astype(str).str.zfill(2)
+    return p
 
 @st.cache_data
 def load_reports():
     reps = {}
     for key, fn in [("reg","46_regression_v4_report.json"),("wf","47_walkforward_v4_report.json"),
-                    ("cls","54_classification_v4_report.json")]:
+                    ("alertas","61_classificacao_completa_report.json")]:
         p = DATA / fn
         if p.exists():
             with open(p) as f: reps[key] = json.load(f)
-    sp = REG_DIR / "shap_importance_v4.csv"
-    if sp.exists(): reps["shap"] = pd.read_csv(sp)
+    reps["shap"] = mr.shap_top10()
     return reps
 
 def mn(cod, names):
@@ -719,7 +692,7 @@ def mn(cod, names):
 # ║                     PDF EXPORT                          ║
 # ╚══════════════════════════════════════════════════════════╝
 
-def make_pdf(counts, high_df, names, var, sub, sel_ano, sel_uf):
+def make_pdf(counts, high_df, names, sel_ano, sel_uf):
     from fpdf import FPDF
     pdf = FPDF()
     pdf.add_page()
@@ -731,14 +704,14 @@ def make_pdf(counts, high_df, names, var, sub, sel_ano, sel_uf):
     pdf.set_y(6)
     pdf.cell(0, 10, "DengueCast - Relatorio de Alertas", align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 8)
-    pdf.cell(0, 5, f"Gerado: {datetime.now().strftime('%d/%m/%Y %H:%M')} | Var {var} / {sub} | Ano: {sel_ano} | UF: {sel_uf}",
+    pdf.cell(0, 5, f"Gerado: {datetime.now().strftime('%d/%m/%Y %H:%M')} | Modelo realista (203 atributos) | Periodo: {sel_ano.replace('–','-')} | UF: {sel_uf}",
              align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_y(34)
     pdf.set_text_color(16, 24, 40)
     pdf.set_font("Helvetica", "B", 11)
     pdf.cell(0, 8, "Resumo", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 9)
-    for label, (r, g, b) in [("Surto",(239,68,68)),("Alto",(249,115,22)),("Moderado",(234,179,8)),("Baixo",(34,197,94))]:
+    for label, (r, g, b) in [("Muito alto",(239,68,68)),("Alto",(249,115,22)),("Moderado",(234,179,8)),("Baixo",(34,197,94))]:
         pdf.set_fill_color(r, g, b)
         pdf.rect(pdf.get_x(), pdf.get_y()+1.5, 3, 3, "F")
         pdf.set_x(pdf.get_x()+6)
@@ -750,7 +723,7 @@ def make_pdf(counts, high_df, names, var, sub, sel_ano, sel_uf):
         pdf.set_font("Helvetica", "B", 7)
         pdf.set_fill_color(241, 245, 249)
         ws = [65, 14, 26, 22, 22]
-        for h, w in zip(["Mesorregiao","UF","Prev.t+4","Risco","P(Surto)"], ws):
+        for h, w in zip(["Mesorregiao","UF","Prev.t+4","Risco","% limiar MA"], ws):
             pdf.cell(w, 6, h, border=1, fill=True, align="C")
         pdf.ln()
         pdf.set_font("Helvetica", "", 7)
@@ -761,9 +734,10 @@ def make_pdf(counts, high_df, names, var, sub, sel_ano, sel_uf):
             pdf.cell(ws[1], 5, str(row["uf"]), border=1, align="C")
             pdf.cell(ws[2], 5, f"{row['pred_notif']:,.0f}", border=1, align="R")
             pdf.cell(ws[3], 5, str(row["pred_label"]), border=1, align="C")
-            pdf.cell(ws[4], 5, f"{row['p_surto']*100:.1f}%", border=1, align="C")
+            pdf.cell(ws[4], 5, f"{row['pct_limiar']:.0f}%", border=1, align="C")
             pdf.ln()
     buf = io.BytesIO()
+    pdf.cell(0, 6, "MA = muito alto (acima do P90 historico da mesorregiao no treino).", new_x="LMARGIN", new_y="NEXT")
     pdf.output(buf)
     return buf.getvalue()
 
@@ -783,105 +757,66 @@ def main():
     st.logo(_logo_full, icon_image=_logo_icon, size="medium")
 
     # ── Sidebar ──
-    _var_labels = {
-        "B": "Serie completa (22 anos)",
-        "C": "Serie completa + Decay",
-        "A": "Apenas recente (4 anos)",
-    }
-    _sub_labels = {
-        "inmet_enriquecido": "Epidemiologico + Clima detalhado",
-        "inmet_bruto": "Epidemiologico + Clima basico",
-        "sinan_only": "Somente epidemiologico",
-    }
-    _var_desc = {
-        "B": "Treinado com dados de 2001 a 2022 — maior volume historico",
-        "C": "Treinado com 2001–2022, priorizando dados mais recentes",
-        "A": "Treinado apenas com 2019–2022 — referencia rapida",
-    }
-    _sub_desc = {
-        "inmet_enriquecido": "266 variaveis — dados de saude + clima com indicadores derivados",
-        "inmet_bruto": "122 variaveis — dados de saude + clima bruto",
-        "sinan_only": "110 variaveis — apenas dados epidemiologicos (sem clima)",
-    }
-    with st.sidebar:
-        st.markdown('<div class="sb-section-label">Configuracao do modelo</div>',
-                    unsafe_allow_html=True)
-        var = st.selectbox("Periodo", ["B","C","A"],
-                           format_func=lambda v: _var_labels[v],
-                           help="Janela temporal dos dados de treinamento")
-        st.caption(_var_desc[var])
-        sub = st.selectbox("Dados", ["inmet_enriquecido","inmet_bruto","sinan_only"],
-                           format_func=lambda s: _sub_labels[s],
-                           help="Conjunto de variaveis usadas pelo modelo")
-        st.caption(_sub_desc[sub])
-
-    live_mode = _has_train(var)
-
-    if live_mode:
-        full_df = load_all_data(var)
-        if full_df is None:
-            st.error("Dados nao encontrados.")
-            return
-        rm, cm = load_models(var, sub)
-        if rm is None or cm is None:
-            st.error(f"Modelos {var}_{sub} nao encontrados.")
-            return
-        with st.spinner("Gerando previsoes..."):
-            preds = run_predictions(rm, cm, full_df, var, sub)
-    else:
-        preds = load_cached_predictions(var, sub)
-        if preds is None:
-            st.error(f"Previsoes pre-computadas nao encontradas para {var}/{sub}.")
-            return
+    preds = load_predictions()
+    if preds is None:
+        st.error("Dados do modelo realista nao encontrados (splits ou cache).")
+        return
 
     with st.sidebar:
+        st.markdown('<div class="sb-section-label">Modelo</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="sb-stat"><div class="sb-stat-bar" style="background:linear-gradient(90deg,#5046e5,#818cf8)"></div>'
+            '<div class="sb-stat-value" style="font-size:.86rem">Modelo realista</div>'
+            '<div class="sb-stat-label">Serie longa 2001–2022 · 203 atributos<br>'
+            'R² log 0,889 no teste (2024–2026)</div></div>',
+            unsafe_allow_html=True)
+        st.caption("O mesmo modelo apresentado no TCC. Risco pela regressao com limiares "
+                   "P50, P75 e P90 de cada mesorregiao (F1 macro 0,722).")
         st.markdown("---")
-        st.markdown('<div class="sb-section-label">Filtros</div>',
-                    unsafe_allow_html=True)
-        _fc, _fu = st.columns(2)
-        with _fc:
-            all_anos = sorted(preds["ano"].unique())
-            sel_ano = st.selectbox("Ano", ["Todos"]+[str(a) for a in all_anos], index=0)
-        with _fu:
-            ufs = sorted(preds["uf"].dropna().unique())
-            sel_uf = st.selectbox("UF", ["Todos"]+list(ufs))
+        st.markdown('<div class="sb-section-label">Filtros</div>', unsafe_allow_html=True)
+        anos = sorted(preds["ano"].unique())
+        sel_ano = st.selectbox("Periodo", [TESTE] + [str(a) for a in anos if a >= 2023] + [TODOS], index=0,
+                               help="Teste (2024–2026) sao previsoes fora da amostra. "
+                                    "Anos de treino mostram apenas o ajuste do modelo.")
+        ufs = sorted(preds["uf"].dropna().unique())
+        sel_uf = st.selectbox("UF", ["Todos"] + list(ufs))
 
+    if sel_ano == TESTE:
+        view = preds[preds["conjunto"] == "teste"].copy()
+    elif sel_ano == TODOS:
+        view = preds.copy()
+    else:
+        view = preds[preds["ano"] == int(sel_ano)].copy()
+    if sel_uf != "Todos":
+        view = view[view["uf"] == sel_uf]
+
+    with st.sidebar:
         st.markdown(
             f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:.4rem;margin-top:.5rem">'
             f'<div class="sb-stat"><div class="sb-stat-bar" style="background:linear-gradient(90deg,#5046e5,#818cf8)"></div>'
-            f'<div class="sb-stat-value">{len(preds):,}</div>'
-            f'<div class="sb-stat-label">Previsoes</div></div>'
+            f'<div class="sb-stat-value">{len(view):,}</div>'
+            f'<div class="sb-stat-label">Previsoes no filtro</div></div>'
             f'<div class="sb-stat"><div class="sb-stat-bar" style="background:linear-gradient(90deg,#818cf8,#a78bfa)"></div>'
-            f'<div class="sb-stat-value" style="font-size:.88rem">{all_anos[0]}–{all_anos[-1]}</div>'
-            f'<div class="sb-stat-label">Periodo</div></div>'
-            f'</div>'
-            f'<div style="display:grid;grid-template-columns:1fr;gap:.4rem;margin-top:.4rem">'
-            f'<div class="sb-stat"><div class="sb-stat-bar" style="background:linear-gradient(90deg,#a78bfa,#c4b5fd)"></div>'
-            f'<div class="sb-stat-value">137 mesorregioes &middot; {len(preds["uf"].dropna().unique())} UFs</div>'
-            f'<div class="sb-stat-label">Cobertura nacional</div></div>'
+            f'<div class="sb-stat-value">137</div>'
+            f'<div class="sb-stat-label">Mesorregioes</div></div>'
             f'</div>',
             unsafe_allow_html=True)
-
-        st.markdown('<div class="sb-footer">TCC &middot; UnB FGA &middot; 2024–2025</div>',
+        st.markdown('<div class="sb-footer">TCC 2 &middot; Engenharia de Software &middot; UnB &middot; 2026</div>',
                     unsafe_allow_html=True)
 
     # ── Header ──
-    _sub_display = _sub_labels[sub].split(" + ")[-1] if " + " in _sub_labels[sub] else _sub_labels[sub]
     st.markdown(
         f'<div class="dc-header">'
         f'<div class="dc-header-brand">'
         f'<div><div class="dc-h1">Dengue<span>Cast</span></div>'
-        f'<div class="dc-tagline">Sistema preditivo de vigilancia epidemiologica</div></div>'
+        f'<div class="dc-tagline">Previsao de notificacoes de dengue 4 semanas a frente</div></div>'
         f'</div>'
-        f'<div class="dc-header-badge">{_var_labels[var]} &middot; {_sub_display}</div>'
+        f'<div class="dc-header-badge">Modelo realista &middot; {sel_ano}</div>'
         f'</div>',
         unsafe_allow_html=True)
-
-    view = preds.copy()
-    if sel_ano != "Todos":
-        view = view[view["ano"]==int(sel_ano)]
-    if sel_uf != "Todos":
-        view = view[view["uf"]==sel_uf]
+    if sel_ano == TODOS or (sel_ano.isdigit() and int(sel_ano) < 2024):
+        st.info("Este periodo inclui anos de treino ou validacao: ali o grafico mostra o ajuste do modelo, "
+                "nao previsao fora da amostra. As previsoes avaliadas no TCC sao as do teste (2024–2026).")
 
     t1, t2, t3, t4 = st.tabs(["Painel", "Regioes", "Analise", "Sobre"])
 
@@ -893,7 +828,7 @@ def main():
         counts = {r: int((latest["pred_risco"]==i).sum()) for i, r in RISK.items()}
 
         kpi_row([
-            (counts["Surto"], "Surto", "#ef4444"),
+            (counts["Muito alto"], "Muito alto", "#ef4444"),
             (counts["Alto"], "Alto", "#f97316"),
             (counts["Moderado"], "Moderado", "#eab308"),
             (counts["Baixo"], "Baixo", "#22c55e"),
@@ -901,19 +836,19 @@ def main():
 
         st.markdown('<div style="height:.5rem"></div>', unsafe_allow_html=True)
         risk_filter = st.radio(
-            "Filtro de risco", ["Todos", "Surto", "Alto", "Moderado", "Baixo"],
+            "Filtro de risco", ["Todos", "Muito alto", "Alto", "Moderado", "Baixo"],
             horizontal=True, label_visibility="collapsed", key="risk_filter")
 
-        risk_id_map = {"Surto": 3, "Alto": 2, "Moderado": 1, "Baixo": 0}
+        risk_id_map = {"Muito alto": 3, "Alto": 2, "Moderado": 1, "Baixo": 0}
         if risk_filter != "Todos":
             latest = latest[latest["pred_risco"] == risk_id_map[risk_filter]]
 
         if geojson:
             sec("Mapa de risco por mesorregiao")
-            map_df = latest[["cod_mesorregiao","pred_risco","pred_label","pred_notif","p_surto","uf"]].copy()
+            map_df = latest[["cod_mesorregiao","pred_risco","pred_label","pred_notif","pct_limiar","uf"]].copy()
             map_df["cod_str"] = map_df["cod_mesorregiao"].astype(str)
             map_df["nome"] = map_df["cod_mesorregiao"].apply(lambda c: mn(c, names))
-            map_df["p_surto_pct"] = (map_df["p_surto"] * 100).round(1)
+            map_df["pct_limiar"] = map_df["pct_limiar"].round(0)
 
             fig_map = px.choropleth_map(
                 map_df, geojson=geojson,
@@ -927,9 +862,9 @@ def main():
                 hover_name="nome",
                 hover_data={"cod_str": False, "pred_risco": False,
                             "pred_label": True, "pred_notif": ":.0f",
-                            "p_surto_pct": True, "uf": True},
+                            "pct_limiar": True, "uf": True},
                 labels={"pred_label": "Risco", "pred_notif": "Prev. t+4",
-                        "p_surto_pct": "P(Surto) %", "uf": "UF"},
+                        "pct_limiar": "Previsto / limiar de muito alto (%)", "uf": "UF"},
             )
             fig_map.update_traces(marker_line_width=0.5, marker_line_color="#ffffff")
             fig_map.update_layout(
@@ -941,7 +876,7 @@ def main():
                 coloraxis_colorbar=dict(
                     title=dict(text="Risco", font=dict(size=11)),
                     tickvals=[0,1,2,3],
-                    ticktext=["Baixo","Moderado","Alto","Surto"],
+                    ticktext=["Baixo","Moderado","Alto","Muito alto"],
                     tickfont=dict(size=10),
                     len=.45, thickness=10, x=1.01,
                     outlinewidth=0,
@@ -968,7 +903,7 @@ def main():
             fig_uf.update_layout(**plo(h=520,
                                        xaxis=dict(range=[0,3.3], showgrid=False, title="",
                                                   tickvals=[0,1,2,3],
-                                                  ticktext=["Baixo","Moderado","Alto","Surto"],
+                                                  ticktext=["Baixo","Moderado","Alto","Muito alto"],
                                                   tickfont=dict(size=10)),
                                        yaxis=dict(title="", tickfont=dict(size=10))))
             st.plotly_chart(fig_uf, use_container_width=True)
@@ -976,42 +911,43 @@ def main():
         with col_table:
             high = latest[latest["pred_risco"]>=2].nlargest(20, "pred_notif").copy()
             if high.empty:
-                st.info("Nenhum alerta Alto/Surto no periodo selecionado.")
+                st.info("Nenhum alerta Alto ou Muito alto no periodo selecionado.")
             else:
                 card_title("Top alertas")
-                tbl = high[["cod_mesorregiao","uf","pred_notif","pred_label","p_surto"]].copy()
+                tbl = high[["cod_mesorregiao","uf","pred_notif","pred_label","pct_limiar"]].copy()
                 tbl["Mesorregiao"] = tbl["cod_mesorregiao"].apply(lambda c: mn(c, names))
                 tbl["Prev"] = tbl["pred_notif"].round(0).astype(int)
                 tbl["Risco"] = tbl["pred_label"]
-                tbl["P(Surto)%"] = (tbl["p_surto"] * 100).round(1)
-                show = tbl[["Mesorregiao","uf","Prev","Risco","P(Surto)%"]].rename(columns={"uf":"UF"})
+                tbl["Limiar%"] = tbl["pct_limiar"].clip(upper=300).round(0)
+                show = tbl[["Mesorregiao","uf","Prev","Risco","Limiar%"]].rename(columns={"uf":"UF"})
                 st.dataframe(show, use_container_width=True, hide_index=True,
                              height=min(520, 36*len(show)+38),
                              column_config={
-                                 "P(Surto)%": st.column_config.ProgressColumn(
-                                     "P(Surto)", min_value=0, max_value=100, format="%.1f%%"),
+                                 "Limiar%": st.column_config.ProgressColumn(
+                                     "Previsto / limiar MA", min_value=0, max_value=300, format="%.0f%%",
+                                     help="Previsao dividida pelo limiar de muito alto (P90 da mesorregiao no treino)"),
                                  "Prev": st.column_config.NumberColumn("Prev. t+4", format="%d"),
                              })
 
         c_dl, _ = st.columns([1, 3])
         with c_dl:
             st.download_button("Exportar relatorio PDF",
-                               data=make_pdf(counts, high, names, var, sub, sel_ano, sel_uf),
+                               data=make_pdf(counts, high, names, sel_ano, sel_uf),
                                file_name=f"denguecast_{datetime.now().strftime('%Y%m%d')}.pdf",
                                mime="application/pdf")
 
         sec("Evolucao semanal de alertas")
         wk = view.groupby(["ano","semana_epidemiologica"]).agg(
-            surto=("pred_risco", lambda x: (x==3).sum()),
+            muito_alto=("pred_risco", lambda x: (x==3).sum()),
             alto=("pred_risco", lambda x: (x==2).sum()),
         ).reset_index()
         wk["per"] = wk["ano"].astype(str)+"-S"+wk["semana_epidemiologica"].astype(str).str.zfill(2)
         fig_evo = go.Figure()
         fig_evo.add_trace(go.Scatter(
-            x=wk["per"], y=wk["surto"], name="Surto",
+            x=wk["per"], y=wk["muito_alto"], name="Muito alto",
             line=dict(color="#dc2626", width=2.5),
             fill="tozeroy", fillcolor="rgba(220,38,38,.04)",
-            hovertemplate="<b>%{x}</b><br>Surto: %{y} mesorregioes<extra></extra>"))
+            hovertemplate="<b>%{x}</b><br>Muito alto: %{y} mesorregioes<extra></extra>"))
         fig_evo.add_trace(go.Scatter(
             x=wk["per"], y=wk["alto"], name="Alto",
             line=dict(color="#ea580c", width=1.5, dash="dot"),
@@ -1039,7 +975,7 @@ def main():
                 '<p class="explore-title">Explore uma mesorregiao</p>'
                 '<p class="explore-desc">'
                 'Selecione uma das 137 mesorregioes no campo acima para ver previsoes detalhadas, '
-                'serie temporal e probabilidades de risco por semana epidemiologica.</p>'
+                'serie temporal e faixas de risco por semana epidemiologica.</p>'
                 '</div>',
                 unsafe_allow_html=True)
             sec("Mesorregioes com maior risco atual")
@@ -1052,11 +988,11 @@ def main():
                     f'<p class="risk-mini-name">{_nm}</p>'
                     f'<span class="risk-badge" style="background:{_RISK_BG[_rl]};color:{_RISK_FG[_rl]};'
                     f'border:1px solid {_RISK_BORDER[_rl]};font-size:.72rem;padding:.15rem .5rem">{_rl}</span>'
-                    f'&nbsp;<span class="risk-mini-meta">P(Surto) {row["p_surto"]*100:.0f}%</span></div>',
+                    f'&nbsp;<span class="risk-mini-meta">{row["pct_limiar"]:.0f}% do limiar MA</span></div>',
                     unsafe_allow_html=True)
 
         if sel_meso is not None:
-            df_m = preds[preds["cod_mesorregiao"]==sel_meso].sort_values(
+            df_m = view[view["cod_mesorregiao"]==sel_meso].sort_values(
                 ["ano","semana_epidemiologica"]).copy()
             last = df_m.iloc[-1]
             rl = last["pred_label"]
@@ -1089,15 +1025,15 @@ def main():
                     f'<div class="region-metric-label">Nivel de risco</div></div>',
                     unsafe_allow_html=True)
             with mc4:
-                psurto_pct = last["p_surto"] * 100
-                bar_color = "#ef4444" if psurto_pct > 50 else "#f97316" if psurto_pct > 25 else "#eab308" if psurto_pct > 10 else "#22c55e"
+                pct_lim = float(last["pct_limiar"])
+                bar_color = "#ef4444" if pct_lim > 100 else "#f97316" if pct_lim > 75 else "#eab308" if pct_lim > 50 else "#22c55e"
                 st.markdown(
                     f'<div class="region-metric-card">'
-                    f'<div class="region-metric-value">{psurto_pct:.1f}%</div>'
+                    f'<div class="region-metric-value">{pct_lim:.0f}%</div>'
                     f'<div style="background:#f2f4f7;border-radius:4px;height:4px;margin-top:.4rem;overflow:hidden">'
-                    f'<div style="background:{bar_color};height:100%;width:{min(psurto_pct, 100):.0f}%;'
+                    f'<div style="background:{bar_color};height:100%;width:{min(pct_lim, 100):.0f}%;'
                     f'border-radius:4px;transition:width .3s ease"></div></div>'
-                    f'<div class="region-metric-label">Chance de surto</div></div>',
+                    f'<div class="region-metric-label">Previsto / limiar de muito alto</div></div>',
                     unsafe_allow_html=True)
 
             sec("Serie temporal")
@@ -1111,30 +1047,36 @@ def main():
                 line=dict(color="#dc2626", width=2, dash="dash"),
                 hovertemplate="<b>%{x}</b><br>Previsto: %{y:,.0f} casos<extra></extra>"))
             fig_ts.add_trace(go.Scatter(
-                x=df_m["periodo"], y=df_m["notificacoes"], name="Atual",
-                line=dict(color="#d0d5dd", width=1),
-                hovertemplate="<b>%{x}</b><br>Atual: %{y:,.0f} casos<extra></extra>"))
+                x=df_m["periodo"], y=df_m["persistencia"], name="Persistencia (valor da semana t)",
+                line=dict(color="#98a2b3", width=1.5, dash="dot"),
+                hovertemplate="<b>%{x}</b><br>Persistencia: %{y:,.0f} casos<extra></extra>"))
+            _tr = df_m[df_m["conjunto"] != "teste"]["periodo"]
+            if len(_tr):
+                fig_ts.add_vrect(x0=_tr.iloc[0], x1=_tr.iloc[-1], fillcolor="#e4e7ec", opacity=.35,
+                                 line_width=0, annotation_text="treino/validacao (ajuste, nao e previsao)",
+                                 annotation_position="top left", annotation_font_size=10)
             fig_ts.update_layout(**plo(h=340,
                                         xaxis=dict(showgrid=False, title="", nticks=12,
                                                    tickangle=-45, tickfont=dict(size=10)),
                                         yaxis=dict(gridcolor="#f2f4f7", title="")))
             st.plotly_chart(fig_ts, use_container_width=True)
 
-            sec("Probabilidade de risco")
+            sec("Previsao e faixas de risco")
+            st.markdown('<p class="dc-subtle">Faixas pelos percentis 50, 75 e 90 das notificacoes desta '
+                        'mesorregiao no treino (2001–2022). Acima do P90 = Muito alto.</p>',
+                        unsafe_allow_html=True)
+            _l = df_m.iloc[0]
+            _top = max(float(df_m["pred_notif"].max()), float(df_m[mr.ALVO].max()), float(_l["p90"])) * 1.1
             fig_p = go.Figure()
-            fig_p.add_trace(go.Bar(
-                x=df_m["periodo"], y=df_m["p_surto"], name="P(Surto)",
-                marker_color="rgba(220,38,38,.45)",
-                hovertemplate="<b>%{x}</b><br>P(Surto): %{y:.1%}<extra></extra>"))
-            fig_p.add_trace(go.Bar(
-                x=df_m["periodo"], y=df_m["p_alto"], name="P(Alto)",
-                marker_color="rgba(234,88,12,.25)",
-                hovertemplate="<b>%{x}</b><br>P(Alto): %{y:.1%}<extra></extra>"))
-            _pmax = max(df_m["p_surto"].max(), df_m["p_alto"].max(), 0.15)
-            fig_p.update_layout(**plo(h=200, barmode="overlay",
-                                       yaxis=dict(range=[0, min(_pmax * 1.15, 1)],
-                                                  gridcolor="#f2f4f7", title="",
-                                                  tickformat=".0%"),
+            for y0, y1, cor in [(0, _l["p50"], "rgba(34,197,94,.10)"), (_l["p50"], _l["p75"], "rgba(234,179,8,.12)"),
+                                (_l["p75"], _l["p90"], "rgba(249,115,22,.12)"), (_l["p90"], _top, "rgba(239,68,68,.10)")]:
+                fig_p.add_hrect(y0=float(y0), y1=float(y1), fillcolor=cor, line_width=0)
+            fig_p.add_trace(go.Scatter(
+                x=df_m["periodo"], y=df_m["pred_notif"], name="Previsto (t+4)",
+                line=dict(color="#1f4e79", width=2),
+                hovertemplate="<b>%{x}</b><br>Previsto: %{y:,.0f}<extra></extra>"))
+            fig_p.update_layout(**plo(h=240,
+                                       yaxis=dict(range=[0, _top], gridcolor="#f2f4f7", title=""),
                                        xaxis=dict(showgrid=False, title="", nticks=12,
                                                   tickangle=-45, tickfont=dict(size=10))))
             st.plotly_chart(fig_p, use_container_width=True)
@@ -1147,13 +1089,13 @@ def main():
                 sec("Desempenho do modelo nesta regiao")
                 r2_val = r2_score(np.log1p(act[mk]), np.log1p(pred[mk]))
                 mae_val = mean_absolute_error(act[mk], pred[mk])
-                acc_val = (df_m['pred_risco'].values==df_m['risco_surto_t4'].values).mean()
+                acc_val = (df_m['pred_risco'].values==df_m['real_risco'].values).mean()
                 mm1, mm2, mm3 = st.columns(3)
                 with mm1:
                     st.markdown(
                         f'<div class="region-metric-card">'
                         f'<div class="region-metric-accent">{r2_val:.3f}</div>'
-                        f'<div class="region-metric-label">Qualidade (R²)</div></div>',
+                        f'<div class="region-metric-label">R² log</div></div>',
                         unsafe_allow_html=True)
                 with mm2:
                     st.markdown(
@@ -1186,7 +1128,7 @@ def main():
         samp = view.sample(min(5000, len(view)), random_state=42)
         samp["log_real"] = np.log1p(samp["notificacoes_t4"])
         samp["log_pred"] = np.log1p(samp["pred_notif"])
-        _risk_order = ["Baixo", "Moderado", "Alto", "Surto"]
+        _risk_order = RISK_ORDER
         samp["pred_label"] = pd.Categorical(samp["pred_label"], categories=_risk_order, ordered=True)
         fig_sc = px.scatter(
             samp.sort_values("pred_label"), x="log_real", y="log_pred",
@@ -1207,11 +1149,13 @@ def main():
         sec("Total de casos no Brasil por semana")
         st.markdown(
             '<p class="dc-subtle">'
-            'Soma de todas as mesorregioes por semana. Solida = real, tracejada = previsto.</p>',
+            'Soma de todas as mesorregioes por semana. Solida = real, tracejada vermelha = previsto, '
+            'pontilhada cinza = persistencia (repete a semana t).</p>',
             unsafe_allow_html=True)
         wk_agg = view.groupby("periodo").agg(
             real=("notificacoes_t4","sum"),
-            prev=("pred_notif","sum")).reset_index().sort_values("periodo")
+            prev=("pred_notif","sum"),
+            pers=("persistencia","sum")).reset_index().sort_values("periodo")
         fig_nat = go.Figure()
         fig_nat.add_trace(go.Scatter(
             x=wk_agg["periodo"], y=wk_agg["real"], name="Real",
@@ -1221,6 +1165,10 @@ def main():
             x=wk_agg["periodo"], y=wk_agg["prev"], name="Previsto",
             line=dict(color="#dc2626", width=2, dash="dash"),
             hovertemplate="<b>%{x}</b><br>Previsto: %{y:,.0f}<extra></extra>"))
+        fig_nat.add_trace(go.Scatter(
+            x=wk_agg["periodo"], y=wk_agg["pers"], name="Persistencia",
+            line=dict(color="#98a2b3", width=1.5, dash="dot"),
+            hovertemplate="<b>%{x}</b><br>Persistencia: %{y:,.0f}<extra></extra>"))
         fig_nat.update_layout(**plo(h=280,
                                      xaxis=dict(showgrid=False, title="", nticks=12,
                                                 tickangle=-45, tickfont=dict(size=10)),
@@ -1231,7 +1179,7 @@ def main():
         sec("Qualidade da previsao por ano")
         st.markdown(
             '<p class="dc-subtle">'
-            'R² por ano. Cores indicam treino, validacao ou teste.</p>',
+            'R² log por ano. Cores indicam treino, validacao ou teste; so o teste e previsao fora da amostra.</p>',
             unsafe_allow_html=True)
         from sklearn.metrics import r2_score
         yr_stats = []
@@ -1261,7 +1209,7 @@ def main():
             fig_yr.update_layout(**plo(h=340,
                                        xaxis=dict(showgrid=False, title="", dtick=1,
                                                   tickfont=dict(size=10)),
-                                       yaxis=dict(gridcolor="#f2f4f7", title="Qualidade (R²)",
+                                       yaxis=dict(gridcolor="#f2f4f7", title="R² log",
                                                   range=[0, 1.08]),
                                        bargap=0.15))
             st.plotly_chart(fig_yr, use_container_width=True)
@@ -1269,40 +1217,29 @@ def main():
         # ── Separador visual ──
         st.markdown('<hr class="dc-divider">', unsafe_allow_html=True)
 
-        # ── Métricas do Modelo ──
-        mk_key = f"{var}_{sub}"
-        reg = reports.get("reg", {})
-        if mk_key in reg.get("modelos", {}):
-            m = reg["modelos"][mk_key]
-            sec("Metricas do modelo selecionado")
-            mk1, mk2, mk3, mk4 = st.columns(4)
-            with mk1:
-                st.markdown(
-                    f'<div class="region-metric-card">'
-                    f'<div class="region-metric-accent">{m["R2_log"]:.4f}</div>'
-                    f'<div class="region-metric-label">Qualidade (R²)</div></div>',
-                    unsafe_allow_html=True)
-            with mk2:
-                st.markdown(
-                    f'<div class="region-metric-card">'
-                    f'<div class="region-metric-value">{m["RMSE"]:,.0f}</div>'
-                    f'<div class="region-metric-label">Erro medio (RMSE)</div></div>',
-                    unsafe_allow_html=True)
-            with mk3:
-                st.markdown(
-                    f'<div class="region-metric-card">'
-                    f'<div class="region-metric-value">{m["MAE"]:,.1f}</div>'
-                    f'<div class="region-metric-label">Desvio medio (MAE)</div></div>',
-                    unsafe_allow_html=True)
-            with mk4:
-                st.markdown(
-                    f'<div class="region-metric-card">'
-                    f'<div class="region-metric-value" style="font-size:1rem">{m["R2_log_CI95_lo"]:.4f} – {m["R2_log_CI95_hi"]:.4f}</div>'
-                    f'<div class="region-metric-label">Intervalo confianca 95%</div></div>',
-                    unsafe_allow_html=True)
+        # ── Métricas do Modelo (teste 2024–2026, calculadas nas previsoes) ──
+        from sklearn.metrics import mean_absolute_error, f1_score
+        _t = preds[preds["conjunto"] == "teste"]
+        _r2log = r2_score(np.log1p(_t["notificacoes_t4"]), np.log1p(_t["pred_notif"]))
+        _r2 = r2_score(_t["notificacoes_t4"], _t["pred_notif"])
+        _mae = mean_absolute_error(_t["notificacoes_t4"], _t["pred_notif"])
+        _f1 = f1_score(_t["real_risco"], _t["pred_risco"], average="macro")
+        sec("Metricas do modelo realista no teste (2024–2026)")
+        mk1, mk2, mk3, mk4 = st.columns(4)
+        for col, val, lab in [(mk1, f"{_r2log:.3f}".replace(".", ","), "R² log"),
+                              (mk2, f"{_r2:.3f}".replace(".", ","), "R² (escala original)"),
+                              (mk3, f"{_mae:,.0f}", "MAE (notificacoes)"),
+                              (mk4, f"{_f1:.3f}".replace(".", ","), "F1 macro dos alertas")]:
+            col.markdown(
+                f'<div class="region-metric-card">'
+                f'<div class="region-metric-accent">{val}</div>'
+                f'<div class="region-metric-label">{lab}</div></div>',
+                unsafe_allow_html=True)
+        st.caption("Os mesmos valores das Tabelas 6 e 11 do TCC (R² log 0,889; R² 0,395; MAE 250; F1 0,722).")
 
         # ── Comparativo de Variantes ──
-        sec("Comparativo de variantes")
+        reg = reports.get("reg", {})
+        sec("Comparacao das variantes (266 atributos)")
         cv, cc = st.columns(2)
         with cv:
             if reg:
@@ -1331,28 +1268,24 @@ def main():
                                               xaxis=dict(showgrid=False, title="")))
                     st.plotly_chart(fig_v, use_container_width=True)
         with cc:
-            cls_r = reports.get("cls")
-            if cls_r:
-                rows = []
-                for v in ["A","B","C"]:
-                    k = f"{v}_inmet_enriquecido"
-                    if k in cls_r.get("modelos",{}):
-                        mm = cls_r["modelos"][k]
-                        rows.append({
-                            "Variante": f"Var {v}",
-                            "Precisao geral": f"{mm['f1_macro']:.4f}",
-                            "Capacidade de distincao": f"{mm['auc_macro_ovr']:.4f}",
-                            "Acerto em surtos": f"{mm['f1_per_class']['surto']:.4f}",
-                        })
-                if rows:
-                    card_title("Classificacao de risco")
-                    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            al = reports.get("alertas", {}).get("classificacao", {})
+            if al:
+                _nomes = {"regressao_realista": "Regressao + limiares (painel)",
+                          "persistencia": "Persistencia + limiares",
+                          "classificador_xgb_B": "Classificador XGBoost dedicado",
+                          "climatologia": "Climatologia + limiares"}
+                rows = [{"Metodo": _nomes.get(k, k),
+                         "F1 macro": f"{v['F1_macro']:.3f}".replace(".", ","),
+                         "F1 muito alto": f"{v['F1_por_classe']['surto']:.3f}".replace(".", ",")}
+                        for k, v in sorted(al.items(), key=lambda kv: -kv[1]["F1_macro"])]
+                card_title("Alertas de risco: comparacao de metodos (teste)")
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
         # ── Walk-Forward + SHAP (dentro de expander) ──
         with st.expander("Validacao Walk-Forward e importancia de variaveis", expanded=False):
             wf = reports.get("wf")
             if wf and "modelos" in wf:
-                sec("Validacao Walk-Forward")
+                sec("Validacao Walk-Forward (variantes, 266 atributos)")
                 st.markdown(
                     '<p class="dc-subtle">'
                     'Simulacao de uso real: o modelo e treinado com dados ate um ano e testado no seguinte, '
@@ -1374,19 +1307,20 @@ def main():
                         hovertemplate="<b>%{x}</b><br>R²: %{y:.4f}<extra></extra>")
                     fig_wf.update_layout(**plo(h=260,
                                                xaxis=dict(showgrid=False),
-                                               yaxis=dict(gridcolor="#f2f4f7", title="Qualidade (R²)")))
+                                               yaxis=dict(gridcolor="#f2f4f7", title="R² log")))
                     st.plotly_chart(fig_wf, use_container_width=True)
 
             shap_df = reports.get("shap")
             if shap_df is not None:
-                shap_col = "shap_mean_abs_B" if "shap_mean_abs_B" in shap_df.columns else shap_df.columns[1]
-                sec("Importancia das variaveis (SHAP)")
+                shap_col = "shap_mean_abs"
+                sec("Importancia das variaveis (SHAP) — modelo realista")
                 st.markdown(
                     '<p class="dc-subtle">'
                     'Quais dados mais influenciam a previsao do modelo? '
                     'Barras maiores indicam variaveis com maior peso na decisao.</p>',
                     unsafe_allow_html=True)
                 _feat_names = {
+                    "notificacoes": "Notificacoes da semana atual",
                     "notificacoes_lag_1w": "Notificacoes (1 sem. atras)",
                     "notificacoes_lag_2w": "Notificacoes (2 sem. atras)",
                     "notificacoes_lag_3w": "Notificacoes (3 sem. atras)",
@@ -1405,7 +1339,7 @@ def main():
                     "prop_raca_parda": "Proporcao raca parda",
                     "prop_criterio_lab": "Proporcao criterio laboratorial",
                 }
-                n = st.slider("Quantidade de variaveis", 10, 50, 15, key="shap_n")
+                n = len(shap_df)
                 top_n = shap_df.nlargest(n, shap_col).copy()
                 top_n["nome"] = top_n["feature"].map(lambda f: _feat_names.get(f, f.replace("_"," ").title()))
                 fig_sh = px.bar(top_n, x=shap_col, y="nome", orientation="h",
@@ -1427,125 +1361,109 @@ def main():
         st.markdown(
             '<div class="about-hero">'
             '<div class="about-hero-title">DengueCast</div>'
-            '<p class="about-hero-desc">Sistema preditivo de surtos de dengue desenvolvido como '
-            '<b>TCC em Engenharia de Software</b> na Universidade de Brasilia (UnB). '
-            'Previsoes de notificacoes e risco de surto <b>4 semanas a frente</b> em '
-            '<b>137 mesorregioes</b> brasileiras.</p>'
+            '<p class="about-hero-desc">Previsao de notificacoes de dengue desenvolvida no '
+            '<b>TCC de Engenharia de Software</b> da Universidade de Brasilia (UnB). '
+            'Previsoes de notificacoes e nivel de risco <b>4 semanas a frente</b> nas '
+            '<b>137 mesorregioes</b> brasileiras, com dados reais do SINAN e do INMET.</p>'
             '<div class="about-stats">'
-            '<div class="about-stat"><div class="about-stat-n">180,703</div><div class="about-stat-l">Registros</div></div>'
-            '<div class="about-stat"><div class="about-stat-n">2001–2026</div><div class="about-stat-l">Cobertura</div></div>'
+            '<div class="about-stat"><div class="about-stat-n">188.512</div><div class="about-stat-l">Mesorregiao-semanas</div></div>'
+            '<div class="about-stat"><div class="about-stat-n">2000–2026</div><div class="about-stat-l">Cobertura</div></div>'
             '<div class="about-stat"><div class="about-stat-n">137</div><div class="about-stat-l">Mesorregioes</div></div>'
-            '<div class="about-stat"><div class="about-stat-n">18</div><div class="about-stat-l">Modelos</div></div>'
+            '<div class="about-stat"><div class="about-stat-n">203</div><div class="about-stat-l">Atributos (realista)</div></div>'
             '</div></div>',
             unsafe_allow_html=True)
 
-        # Pipeline
         st.markdown(
             '<div class="about-grid">'
             '<div class="dc-card full">'
             '<div class="dc-card-title">Pipeline de Dados</div>'
             '<div class="pipe">'
             '<span class="pipe-step">SINAN</span><span class="pipe-arrow">→</span>'
-            '<span class="pipe-step">Limpeza</span><span class="pipe-arrow">→</span>'
-            '<span class="pipe-step">Feature Eng.</span><span class="pipe-arrow">→</span>'
+            '<span class="pipe-step">Auditoria</span><span class="pipe-arrow">→</span>'
             '<span class="pipe-step">INMET</span><span class="pipe-arrow">→</span>'
-            '<span class="pipe-step">Merge</span><span class="pipe-arrow">→</span>'
-            '<span class="pipe-step">Splits</span><span class="pipe-arrow">→</span>'
-            '<span class="pipe-step ml">XGBoost</span>'
+            '<span class="pipe-step">Mesorregioes</span><span class="pipe-arrow">→</span>'
+            '<span class="pipe-step">Atributos</span><span class="pipe-arrow">→</span>'
+            '<span class="pipe-step ml">XGBoost realista</span>'
             '</div>'
             '<p style="font-size:.82rem;color:var(--sub);line-height:1.6">'
-            'Features: lags (1–8 sem.), medias moveis, diferencas semanais, '
-            'sazonalidade ciclica e variaveis climaticas (temperatura, precipitacao, umidade).</p>'
+            'Atributos: contagem da semana, defasagens de 1 a 8 semanas, medias moveis, sazonalidade ciclica e '
+            'clima do INMET com defasagens biologicas e anomalias. Sem os 61 atributos do SINAN que dependem '
+            'da consolidacao da ficha.</p>'
             '</div>'
 
-            # Variantes
             '<div class="dc-card">'
-            '<div class="dc-card-title">Variantes experimentais</div>'
+            '<div class="dc-card-title">Resultado principal (teste 2024–2026)</div>'
             '<table class="about-tbl">'
-            '<tr><th>Variante</th><th>Treino</th><th>Descricao</th></tr>'
-            '<tr><td>A (Baseline)</td><td>2019–2022</td><td>4 anos recentes</td></tr>'
-            '<tr><td class="bld">B (Completa)</td><td class="bld">2001–2022</td><td class="bld">Serie completa 22a</td></tr>'
-            '<tr><td>C (Decay)</td><td>2001–2022</td><td>Completa + pesos exp.</td></tr>'
-            '</table></div>'
+            '<tr><th>Modelo</th><th>R² log</th><th>R²</th><th>MAE</th></tr>'
+            '<tr><td class="bld">XGBoost realista</td><td class="bld">0,889</td><td class="bld">0,395</td><td class="bld">250</td></tr>'
+            '<tr><td>Ridge autorregressivo</td><td>0,862</td><td>0,788</td><td>200</td></tr>'
+            '<tr><td>Persistencia</td><td>0,818</td><td>0,668</td><td>292</td></tr>'
+            '<tr><td>Climatologia</td><td>0,431</td><td>0,093</td><td>459</td></tr>'
+            '</table>'
+            '<p style="font-size:.74rem;color:var(--muted);margin-top:.4rem">Vence a persistencia em 129 das 137 '
+            'mesorregioes (MASE mediana 0,75). Diebold-Mariano: p &lt; 0,001.</p></div>'
 
-            # Sub-modelos
             '<div class="dc-card">'
-            '<div class="dc-card-title">Sub-modelos de features</div>'
+            '<div class="dc-card-title">Variantes de treino (266 atributos)</div>'
             '<table class="about-tbl">'
-            '<tr><th>Sub-modelo</th><th>N</th><th>Composicao</th></tr>'
-            '<tr><td>SINAN-only</td><td>110</td><td>Epidemiologicas</td></tr>'
-            '<tr><td>INMET bruto</td><td>122</td><td>+ clima brutas</td></tr>'
-            '<tr><td class="bld">INMET enriq.</td><td class="bld">266</td><td class="bld">+ features derivadas</td></tr>'
-            '</table></div>'
+            '<tr><th>Variante</th><th>Treino</th><th>R² log</th></tr>'
+            '<tr><td>A</td><td>2019–2022</td><td>0,874</td></tr>'
+            '<tr><td class="bld">B</td><td class="bld">2001–2022</td><td class="bld">0,890</td></tr>'
+            '<tr><td>C</td><td>2001–2022 com peso</td><td>0,888</td></tr>'
+            '</table>'
+            '<p style="font-size:.74rem;color:var(--muted);margin-top:.4rem">Serie longa supera a curta em +0,015.</p></div>'
 
-            # Resultados
             '<div class="dc-card">'
-            '<div class="dc-card-title">Resultados — Regressao</div>'
-            '<div class="about-hl"><p>Variante B supera A com ΔR²=+0.0155 (p &lt; 0.001). '
-            'Decay (C) nao melhora sobre B.</p></div>'
-            '<table class="about-tbl" style="margin-top:.6rem">'
-            '<tr><th>Var</th><th>R² (log)</th><th>RMSE</th><th>MAE</th></tr>'
-            '<tr><td>A</td><td>0.8723</td><td>2,063</td><td>253</td></tr>'
-            '<tr><td class="bld">B</td><td class="bld">0.8878</td><td class="bld">2,010</td><td class="bld">246</td></tr>'
-            '<tr><td>C</td><td>0.8870</td><td>1,945</td><td>237</td></tr>'
-            '</table></div>'
-
-            # Classificação
-            '<div class="dc-card">'
-            '<div class="dc-card-title">Classificacao de risco</div>'
-            '<p style="margin-bottom:.5rem;font-size:.82rem;color:var(--sub)">4 niveis baseados em percentis historicos:</p>'
+            '<div class="dc-card-title">Alertas de risco</div>'
+            '<p style="margin-bottom:.5rem;font-size:.82rem;color:var(--sub)">4 niveis pelos percentis 50, 75 e 90 de cada mesorregiao no treino:</p>'
             '<div style="display:flex;gap:.3rem;margin-bottom:.7rem">'
             '<span class="about-badge baixo">Baixo</span>'
             '<span class="about-badge moderado">Moderado</span>'
             '<span class="about-badge alto">Alto</span>'
-            '<span class="about-badge surto">Surto</span>'
+            '<span class="about-badge muitoalto">Muito alto</span>'
             '</div>'
             '<div class="about-metrics">'
-            '<div class="about-mc"><div class="about-mc-v">0.578</div><div class="about-mc-k">F1 macro</div></div>'
-            '<div class="about-mc"><div class="about-mc-v">0.830</div><div class="about-mc-k">AUC</div></div>'
-            '<div class="about-mc"><div class="about-mc-v">0.725</div><div class="about-mc-k">F1 Surto</div></div>'
+            '<div class="about-mc"><div class="about-mc-v">0,722</div><div class="about-mc-k">F1 regressao + limiares</div></div>'
+            '<div class="about-mc"><div class="about-mc-v">0,650</div><div class="about-mc-k">F1 persistencia</div></div>'
+            '<div class="about-mc"><div class="about-mc-v">0,456</div><div class="about-mc-k">F1 classificador</div></div>'
             '</div>'
-            '<p style="font-size:.72rem;color:var(--muted);margin-top:.3rem">Var B — INMET enriquecido</p>'
+            '<p style="font-size:.72rem;color:var(--muted);margin-top:.3rem">"Muito alto" e relativo ao historico da mesorregiao, '
+            'nao usa o canal endemico da vigilancia.</p>'
             '</div>'
 
-            # Validação
             '<div class="dc-card">'
             '<div class="dc-card-title">Validacao</div>'
             '<ul class="about-vl">'
-            '<li><b>Walk-forward</b> — treino expandido, teste ano a ano (2023→2026)</li>'
-            '<li><b>Bootstrap IC 95%</b> — 1000 reamostragens por modelo</li>'
-            '<li><b>Significancia</b> — B vs A: p = 8.29×10⁻⁴⁰</li>'
+            '<li><b>Divisao temporal</b> — treino 2001–2022, validacao 2023, teste 2024–2026</li>'
+            '<li><b>Walk-forward</b> — 36 modelos em 4 janelas</li>'
+            '<li><b>Bootstrap em blocos</b> — 5.000 reamostragens de mesorregiao × ano</li>'
+            '<li><b>Diebold-Mariano</b> — com correcao de Newey-West (h = 4)</li>'
             '</ul></div>'
 
-            # Tecnologias
             '<div class="dc-card">'
             '<div class="dc-card-title">Stack tecnologico</div>'
             '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.5rem 0">'
             '<span class="about-chip">XGBoost</span>'
             '<span class="about-chip">Python</span>'
             '<span class="about-chip">Streamlit</span>'
+            '<span class="about-chip">FastAPI</span>'
             '<span class="about-chip">Plotly</span>'
             '<span class="about-chip">Pandas</span>'
-            '<span class="about-chip">scikit-learn</span>'
-            '<span class="about-chip">NumPy</span>'
             '<span class="about-chip">SHAP</span>'
             '</div>'
             '<p style="margin-top:.6rem;font-size:.82rem;color:var(--sub)">'
-            'Dados: <b style="color:var(--ink)">SINAN</b> (notificacoes epidemiologicas) e '
-            '<b style="color:var(--ink)">INMET</b> (estacoes meteorologicas).</p>'
+            'Dados: <b style="color:var(--ink)">SINAN</b> (notificacoes) e '
+            '<b style="color:var(--ink)">INMET</b> (cerca de 700 estacoes automaticas).</p>'
             '</div>'
 
-            # Limitações
             '<div class="dc-card full">'
-            '<div class="dc-card-title">Limitacoes conhecidas</div>'
+            '<div class="dc-card-title">Pontos de atencao</div>'
             '<div class="about-warn"><ul>'
-            '<li>INMET Silver ausente para 2009, 2020 e 2022 reduz cobertura climatica</li>'
-            '<li>Variante A tem cobertura INMET de ~48% (vs ~90% original) devido a falta de 2020/2022</li>'
-            '<li>2026 e ano parcial (17 semanas epidemiologicas no corte)</li>'
-            '<li>Assume estabilidade da distribuicao temporal entre periodos de treino e teste</li>'
+            '<li>2026 tem 12 semanas no teste, com dados do SINAN ainda nao consolidados</li>'
+            '<li>A epidemia de 2024 foi maior que qualquer ano do treino: o momento foi acompanhado, a magnitude ficou abaixo</li>'
+            '<li>Painel de disponibilizacao: a avaliacao com usuarios da vigilancia e trabalho futuro</li>'
             '</ul></div></div>'
 
-            # Créditos
             '<div class="about-credits full" style="grid-column:1/-1">'
             '<div class="dc-card-title">Autores</div>'
             '<div style="display:flex;gap:1.5rem;align-items:center;flex-wrap:wrap">'
@@ -1557,8 +1475,8 @@ def main():
             '<p class="about-author-role">Engenharia de Software — UnB</p></div>'
             '</div>'
             '<p style="margin-top:.8rem;font-size:.76rem;color:var(--sub)">'
-            'Trabalho de Conclusao de Curso (TCC) — Faculdade do Gama (FGA), '
-            'Universidade de Brasilia, 2024–2025.</p>'
+            'Trabalho de Conclusao de Curso — Faculdade de Ciencias e Tecnologias em Engenharia, '
+            'Universidade de Brasilia, 2026. Orientador: Prof. Dr. Fabiano Araujo Soares.</p>'
             '</div>'
             '</div>',
             unsafe_allow_html=True)

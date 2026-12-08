@@ -1,0 +1,7 @@
+fastapi==0.117.1
+uvicorn==0.37.0
+pydantic==2.11.9
+xgboost==2.1.4
+pandas==2.3.3
+numpy==1.26.4
+pyarrow>=15
