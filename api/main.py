@@ -3,7 +3,7 @@ API de previsão de notificações de dengue por mesorregião (modelo realista d
 
 Serve o mesmo modelo do painel e dos testes de paridade (modelo_realista.py):
 XGBoost da variante B, 203 atributos disponíveis na semana da previsão,
-R² log 0,889 no teste (2024–2026). O nível de risco vem da regressão com
+R² log 0,889 nas previsões de 2024–2026 (período avaliado, fora do treino). O nível de risco vem da regressão com
 limiares P50/P75/P90 de cada mesorregião no treino (F1 macro 0,722).
 
 Uso:
@@ -44,6 +44,7 @@ def _carregar() -> None:
         prev = mr.previsoes_completas().copy()
     else:
         prev = pd.read_parquet(ARQ_CACHE)
+    prev["conjunto"] = prev["conjunto"].map({"teste": "avaliacao", "validação": "validacao", "treino": "treino"})
     prev["uf"] = (prev["cod_mesorregiao"] // 100).map(UF)
     nomes = {}
     if ARQ_NOMES.exists():
@@ -68,7 +69,7 @@ app = FastAPI(
 )
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
 
-Conjunto = Literal["treino", "validação", "teste", "todos"]
+Conjunto = Literal["avaliacao", "validacao", "treino", "todos"]
 
 
 class Previsao(BaseModel):
@@ -102,8 +103,8 @@ class Mesorregiao(BaseModel):
     cod_mesorregiao: int
     mesorregiao: str
     uf: str
-    media_notificacoes_teste: float
-    max_notificacoes_teste: float
+    media_notificacoes_2024_2026: float
+    max_notificacoes_2024_2026: float
 
 
 def _linha_previsao(r) -> Previsao:
@@ -123,9 +124,9 @@ def raiz():
     return {
         "servico": "DengueCast API",
         "modelo": "realista (XGBoost, variante B, 203 atributos)",
-        "metricas_teste": {"R2_log": mr.METRICAS_TCC["R2_log"],
+        "metricas_2024_2026": {"R2_log": mr.METRICAS_TCC["R2_log"],
                            "F1_macro_alertas": mr.METRICAS_TCC["F1_macro_alertas"]},
-        "periodos": {"treino": "2001–2022", "validação": "2023", "teste": "2024–2026"},
+        "periodos": {"treino": "2001–2022", "validacao": "2023", "avaliacao": "2024–2026"},
         "niveis_de_risco": mr.RISCO_API,
         "mesorregioes": int(prev["cod_mesorregiao"].nunique()),
     }
@@ -136,7 +137,7 @@ def prever(
     cod_mesorregiao: int = PathParam(..., description="Código IBGE da mesorregião (4 dígitos, ex.: 5301 = DF)"),
     ano: Optional[int] = None,
     semana: Optional[int] = Query(None, ge=1, le=53),
-    conjunto: Conjunto = Query("teste", description="Período: teste (padrão), validação, treino ou todos"),
+    conjunto: Conjunto = Query("avaliacao", description="Período: avaliacao (2024–2026, padrão), validacao (2023), treino (2001–2022) ou todos"),
 ):
     prev = estado["prev"]
     sub = prev[prev["cod_mesorregiao"] == cod_mesorregiao]
@@ -149,7 +150,7 @@ def prever(
     if semana is not None:
         sub = sub[sub["semana_epidemiologica"] == semana]
     if sub.empty:
-        raise HTTPException(404, "sem dados para esse filtro; o período padrão é o teste (2024–2026). "
+        raise HTTPException(404, "sem dados para esse filtro; o período padrão é 2024–2026 (avaliacao). "
                                  "Para outros anos, use conjunto=todos")
     sub = sub.sort_values(["ano", "semana_epidemiologica"])
     return [_linha_previsao(r) for r in sub.itertuples(index=False)]
@@ -162,12 +163,12 @@ def alertas(
     uf: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
 ):
-    """Mesorregiões em alerta na última semana disponível do teste (ou do `ano` informado).
+    """Mesorregiões em alerta na última semana com dados de 2024–2026 (ou do `ano` informado).
 
-    O campo `conjunto` indica se a semana é do teste (previsão fora da amostra) ou de treino/validação (ajuste).
+    O campo `conjunto` indica se a semana é do período avaliado (previsão fora do treino) ou de treino/validação (ajuste).
     """
     prev = estado["prev"]
-    sub = prev[prev["conjunto"] == "teste"] if ano is None else prev[prev["ano"] == ano]
+    sub = prev[prev["conjunto"] == "avaliacao"] if ano is None else prev[prev["ano"] == ano]
     if uf:
         sub = sub[sub["uf"] == uf.upper()]
     if sub.empty:
@@ -186,14 +187,14 @@ def alertas(
 @app.get("/mesorregioes", response_model=list[Mesorregiao])
 def mesorregioes(uf: Optional[str] = None, limit: int = Query(137, ge=1, le=137)):
     prev = estado["prev"]
-    t = prev[prev["conjunto"] == "teste"]
+    t = prev[prev["conjunto"] == "avaliacao"]
     if uf:
         t = t[t["uf"] == uf.upper()]
     est = (t.groupby(["cod_mesorregiao", "nome", "uf"])[mr.ALVO]
            .agg(["mean", "max"]).reset_index().nlargest(limit, "max"))
     return [Mesorregiao(cod_mesorregiao=int(r.cod_mesorregiao), mesorregiao=r.nome, uf=r.uf or "",
-                        media_notificacoes_teste=round(float(r.mean), 1),
-                        max_notificacoes_teste=float(r.max)) for r in est.itertuples(index=False)]
+                        media_notificacoes_2024_2026=round(float(r.mean), 1),
+                        max_notificacoes_2024_2026=float(r.max)) for r in est.itertuples(index=False)]
 
 
 @app.get("/health")

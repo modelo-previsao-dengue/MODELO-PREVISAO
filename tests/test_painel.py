@@ -9,7 +9,8 @@ def test_painel_abre_sem_erro_e_sem_surto():
     textos = " ".join(str(m.value) for m in at.markdown) + " ".join(str(c.value) for c in at.caption)
     assert "surto" not in textos.lower()
     assert "Modelo realista" in textos
-    assert at.sidebar.selectbox[0].value == "Teste (2024–2026)"
+    assert at.sidebar.selectbox[0].value == "Previsões 2024–2026"
+    assert "teste" not in textos.lower()
 
 
 def test_painel_com_todos_os_periodos():
