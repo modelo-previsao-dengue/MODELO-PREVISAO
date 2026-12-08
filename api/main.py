@@ -95,6 +95,7 @@ class Alerta(BaseModel):
     risco: str
     risco_nivel: int
     limiar_muito_alto: float
+    conjunto: str
 
 
 class Mesorregiao(BaseModel):
@@ -147,6 +148,9 @@ def prever(
         sub = sub[sub["ano"] == ano]
     if semana is not None:
         sub = sub[sub["semana_epidemiologica"] == semana]
+    if sub.empty:
+        raise HTTPException(404, "sem dados para esse filtro; o período padrão é o teste (2024–2026). "
+                                 "Para outros anos, use conjunto=todos")
     sub = sub.sort_values(["ano", "semana_epidemiologica"])
     return [_linha_previsao(r) for r in sub.itertuples(index=False)]
 
@@ -158,7 +162,10 @@ def alertas(
     uf: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
 ):
-    """Mesorregiões em alerta na última semana disponível do teste (ou do `ano` informado)."""
+    """Mesorregiões em alerta na última semana disponível do teste (ou do `ano` informado).
+
+    O campo `conjunto` indica se a semana é do teste (previsão fora da amostra) ou de treino/validação (ajuste).
+    """
     prev = estado["prev"]
     sub = prev[prev["conjunto"] == "teste"] if ano is None else prev[prev["ano"] == ano]
     if uf:
@@ -172,7 +179,7 @@ def alertas(
         ano=int(r.ano), semana_epidemiologica=int(r.semana_epidemiologica),
         notificacoes_previstas=round(float(r.pred_notif), 1),
         risco=mr.RISCO_API[int(r.pred_risco)], risco_nivel=int(r.pred_risco),
-        limiar_muito_alto=round(float(r.p90), 1),
+        limiar_muito_alto=round(float(r.p90), 1), conjunto=r.conjunto,
     ) for r in alto.itertuples(index=False)]
 
 

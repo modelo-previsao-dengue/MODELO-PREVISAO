@@ -7,7 +7,7 @@ def test_painel_abre_sem_erro_e_sem_surto():
     at.run()
     assert not at.exception, at.exception
     textos = " ".join(str(m.value) for m in at.markdown) + " ".join(str(c.value) for c in at.caption)
-    assert "Surto" not in textos
+    assert "surto" not in textos.lower()
     assert "Modelo realista" in textos
     assert at.sidebar.selectbox[0].value == "Teste (2024–2026)"
 

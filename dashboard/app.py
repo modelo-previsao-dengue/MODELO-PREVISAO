@@ -1053,7 +1053,7 @@ def main():
             _tr = df_m[df_m["conjunto"] != "teste"]["periodo"]
             if len(_tr):
                 fig_ts.add_vrect(x0=_tr.iloc[0], x1=_tr.iloc[-1], fillcolor="#e4e7ec", opacity=.35,
-                                 line_width=0, annotation_text="ajuste no treino (nao e previsao)",
+                                 line_width=0, annotation_text="treino/validacao (ajuste, nao e previsao)",
                                  annotation_position="top left", annotation_font_size=10)
             fig_ts.update_layout(**plo(h=340,
                                         xaxis=dict(showgrid=False, title="", nticks=12,
@@ -1095,7 +1095,7 @@ def main():
                     st.markdown(
                         f'<div class="region-metric-card">'
                         f'<div class="region-metric-accent">{r2_val:.3f}</div>'
-                        f'<div class="region-metric-label">Qualidade (R²)</div></div>',
+                        f'<div class="region-metric-label">R² log</div></div>',
                         unsafe_allow_html=True)
                 with mm2:
                     st.markdown(
@@ -1209,7 +1209,7 @@ def main():
             fig_yr.update_layout(**plo(h=340,
                                        xaxis=dict(showgrid=False, title="", dtick=1,
                                                   tickfont=dict(size=10)),
-                                       yaxis=dict(gridcolor="#f2f4f7", title="Qualidade (R²)",
+                                       yaxis=dict(gridcolor="#f2f4f7", title="R² log",
                                                   range=[0, 1.08]),
                                        bargap=0.15))
             st.plotly_chart(fig_yr, use_container_width=True)
@@ -1307,7 +1307,7 @@ def main():
                         hovertemplate="<b>%{x}</b><br>R²: %{y:.4f}<extra></extra>")
                     fig_wf.update_layout(**plo(h=260,
                                                xaxis=dict(showgrid=False),
-                                               yaxis=dict(gridcolor="#f2f4f7", title="Qualidade (R²)")))
+                                               yaxis=dict(gridcolor="#f2f4f7", title="R² log")))
                     st.plotly_chart(fig_wf, use_container_width=True)
 
             shap_df = reports.get("shap")
@@ -1428,7 +1428,7 @@ def main():
             '<div class="about-mc"><div class="about-mc-v">0,456</div><div class="about-mc-k">F1 classificador</div></div>'
             '</div>'
             '<p style="font-size:.72rem;color:var(--muted);margin-top:.3rem">"Muito alto" e relativo ao historico da mesorregiao, '
-            'nao e surto no sentido epidemiologico (canal endemico).</p>'
+            'nao usa o canal endemico da vigilancia.</p>'
             '</div>'
 
             '<div class="dc-card">'
