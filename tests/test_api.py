@@ -56,3 +56,15 @@ def test_mesorregioes_e_health(cliente):
 def test_nenhuma_resposta_com_surto(cliente):
     textos = [cliente.get(u).text.lower() for u in ("/", "/alerts?min_risk=0", "/predict/3515", "/mesorregioes")]
     assert not any("surto" in t for t in textos)
+
+
+def test_predict_ano_de_treino_explica_o_periodo(cliente):
+    r = cliente.get("/predict/5301", params={"ano": 2015})
+    assert r.status_code == 404
+    assert "conjunto=todos" in r.json()["detail"]
+    r = cliente.get("/predict/5301", params={"ano": 2015, "conjunto": "todos"})
+    assert r.status_code == 200 and r.json()[0]["conjunto"] == "treino"
+
+
+def test_alerts_informa_o_conjunto(cliente):
+    assert all(a["conjunto"] == "teste" for a in cliente.get("/alerts").json())

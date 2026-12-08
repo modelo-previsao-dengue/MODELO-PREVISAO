@@ -52,6 +52,9 @@ curl "http://localhost:8000/mesorregioes?uf=GO"
 
 Códigos de mesorregião: 4 dígitos do IBGE (dois da UF + dois da mesorregião). Código inexistente → HTTP 404.
 
+Por padrão, `/predict` responde só o **teste (2024–2026)**. Para anos de treino ou validação, use `conjunto=todos`
+(ex.: `/predict/5301?ano=2015&conjunto=todos`); nesses anos a resposta é ajuste do modelo, não previsão.
+
 ## 3. Rodar os testes
 
 ```bash
