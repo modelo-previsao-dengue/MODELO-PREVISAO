@@ -13,7 +13,7 @@ A documentacao textual e o Overleaf ficam no repositorio [TCC2-DOCS](https://git
 
 O painel (`dashboard/app.py`, Streamlit) e a API (`api/main.py`, FastAPI) servem o **modelo realista** do TCC 2:
 XGBoost da variante B (treino 2001–2022), com os 203 atributos disponíveis na semana da previsão
-(R² log 0,889 no teste 2024–2026). O nível de risco (Baixo, Moderado, Alto, Muito alto) vem da regressão
+(R² log 0,889 nas previsões de 2024–2026, período avaliado). O nível de risco (Baixo, Moderado, Alto, Muito alto) vem da regressão
 com limiares P50/P75/P90 de cada mesorregião no treino (F1 macro 0,722). Os dois usam `modelo_realista.py`,
 e `python3 -m pytest` confere a paridade com o TCC. Como rodar: [DEMO_GUIDE.md](DEMO_GUIDE.md).
 
