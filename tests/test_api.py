@@ -24,7 +24,7 @@ def test_predict_df_2024_bate_com_o_modulo(cliente):
     r = cliente.get("/predict/5301", params={"ano": 2024})
     assert r.status_code == 200
     dados = r.json()
-    assert dados and all(d["conjunto"] == "teste" and d["uf"] == "DF" for d in dados)
+    assert dados and all(d["conjunto"] == "avaliacao" and d["uf"] == "DF" for d in dados)
     ref = mr.previsoes_completas()
     ref = ref[(ref["cod_mesorregiao"] == 5301) & (ref["ano"] == 2024)].sort_values("semana_epidemiologica")
     assert np.allclose([d["notificacoes_previstas"] for d in dados], ref["pred_notif"].round(1), atol=0.05)
@@ -55,7 +55,7 @@ def test_mesorregioes_e_health(cliente):
 
 def test_nenhuma_resposta_com_surto(cliente):
     textos = [cliente.get(u).text.lower() for u in ("/", "/alerts?min_risk=0", "/predict/3515", "/mesorregioes")]
-    assert not any("surto" in t for t in textos)
+    assert not any("surto" in t or "teste" in t for t in textos)
 
 
 def test_predict_ano_de_treino_explica_o_periodo(cliente):
@@ -67,4 +67,4 @@ def test_predict_ano_de_treino_explica_o_periodo(cliente):
 
 
 def test_alerts_informa_o_conjunto(cliente):
-    assert all(a["conjunto"] == "teste" for a in cliente.get("/alerts").json())
+    assert all(a["conjunto"] == "avaliacao" for a in cliente.get("/alerts").json())
