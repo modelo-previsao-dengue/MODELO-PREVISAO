@@ -941,7 +941,7 @@ def main():
                              column_config={
                                  "Limiar%": st.column_config.ProgressColumn(
                                      "Previsto / limiar de muito alto", min_value=0, max_value=100, format="%.0f%%",
-                                     help="Previsão dividida pelo limiar de muito alto (P90 da mesorregião no treino)"),
+                                     help="Previsão dividida pelo limiar de muito alto (P90 da mesorregião no treino). 100% = barra cheia: a previsão já atingiu o nível Muito alto."),
                                  "Prev": st.column_config.NumberColumn("Previsão (4 sem.)", format="%d"),
                              })
 
