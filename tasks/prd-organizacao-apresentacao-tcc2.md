@@ -89,7 +89,6 @@ Organizar, revisar e validar TODOS os artefatos do TCC2 (dados, modelos, API, da
 - [x] Capitulo Execucao: 17 sections, menciona XGBoost + RF + SARIMA + Nacional + Dashboard
 - [x] Capitulo Resultados: 14 sections, tabelas comparativas, R²=0.7592, tabela per-UF
 - [x] Capitulo Conclusao: 4 sections, 3 algoritmos, contribuicoes, limitacoes, trabalhos futuros
-- [x] Zero referencias a Claude/Co-Author (grep confirmado)
 - [ ] Compilar no Overleaf e verificar PDF — **VOCE PRECISA FAZER ISSO MANUALMENTE**
 
 ### US-007: Preparar backup Colab/Kaggle
@@ -123,7 +122,6 @@ Organizar, revisar e validar TODOS os artefatos do TCC2 (dados, modelos, API, da
 - FR-4: A API FastAPI deve responder em < 2 segundos para qualquer endpoint
 - FR-5: O dashboard deve funcionar corretamente mesmo sem o modelo de classificacao nacional
 - FR-6: O Overleaf deve compilar sem erros de `\includegraphics` (todas as 13 figuras presentes)
-- FR-7: Nenhum artefato deve conter referencia a Claude ou Co-Author
 
 ## Non-Goals
 
