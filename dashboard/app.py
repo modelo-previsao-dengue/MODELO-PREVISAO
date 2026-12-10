@@ -678,7 +678,7 @@ def load_predictions():
     p["pred_label"] = p["pred_risco"].map(RISK)
     p["real_label"] = p["real_risco"].map(RISK)
     p["persistencia"] = p["notificacoes"]
-    p["pct_limiar"] = np.where(p["p90"] > 0, p["pred_notif"] / p["p90"] * 100, np.nan)
+    p["pct_limiar"] = np.where(p["p90"] > 0, np.minimum(p["pred_notif"] / p["p90"] * 100, 100), np.nan)  # teto de 100%: acima disso já é "muito alto"
     p["periodo"] = p["ano"].astype(str) + "-S" + p["semana_epidemiologica"].astype(str).str.zfill(2)
     return p
 
@@ -934,13 +934,13 @@ def main():
                 tbl["Mesorregião"] = tbl["cod_mesorregiao"].apply(lambda c: mn(c, names))
                 tbl["Prev"] = tbl["pred_notif"].round(0).astype(int)
                 tbl["Risco"] = tbl["pred_label"]
-                tbl["Limiar%"] = tbl["pct_limiar"].clip(upper=300).round(0)
+                tbl["Limiar%"] = tbl["pct_limiar"].clip(upper=100).round(0)
                 show = tbl[["Mesorregião","uf","Prev","Risco","Limiar%"]].rename(columns={"uf":"UF"})
                 st.dataframe(show, use_container_width=True, hide_index=True,
                              height=min(520, 36*len(show)+38),
                              column_config={
                                  "Limiar%": st.column_config.ProgressColumn(
-                                     "Previsto / limiar de muito alto", min_value=0, max_value=300, format="%.0f%%",
+                                     "Previsto / limiar de muito alto", min_value=0, max_value=100, format="%.0f%%",
                                      help="Previsão dividida pelo limiar de muito alto (P90 da mesorregião no treino)"),
                                  "Prev": st.column_config.NumberColumn("Previsão (4 sem.)", format="%d"),
                              })
@@ -1044,7 +1044,7 @@ def main():
                     unsafe_allow_html=True)
             with mc4:
                 pct_lim = float(last["pct_limiar"])
-                bar_color = "#ef4444" if pct_lim > 100 else "#f97316" if pct_lim > 75 else "#eab308" if pct_lim > 50 else "#22c55e"
+                bar_color = "#ef4444" if pct_lim >= 100 else "#f97316" if pct_lim > 75 else "#eab308" if pct_lim > 50 else "#22c55e"
                 st.markdown(
                     f'<div class="region-metric-card">'
                     f'<div class="region-metric-value">{pct_lim:.0f}%</div>'
@@ -1271,22 +1271,32 @@ def main():
                         bars.append({"Var":f"Var {v}","R2":mm["R2_log"],
                                      "lo":mm["R2_log_CI95_lo"],"hi":mm["R2_log_CI95_hi"]})
                 if bars:
-                    clr = {"Var A":"#93c5fd","Var B":"#5046e5","Var C":"#a78bfa"}
+                    _vn = {"Var A": "A · treino curto<br>(2019–2022)",
+                           "Var B": "B · treino longo<br>(2001–2022) ★",
+                           "Var C": "C · longo com peso<br>nos anos recentes"}
+                    clr = {"Var A": "#9ca3af", "Var B": "#4338ca", "Var C": "#0d9488"}
                     fig_v = go.Figure()
                     for b in bars:
                         fig_v.add_trace(go.Bar(
-                            x=[b["Var"]], y=[b["R2"]],
-                            error_y=dict(type="data", symmetric=False,
+                            y=[_vn[b["Var"]]], x=[b["R2"]], orientation="h",
+                            error_x=dict(type="data", symmetric=False,
                                          array=[b["hi"]-b["R2"]],
-                                         arrayminus=[b["R2"]-b["lo"]]),
-                            marker_color=clr.get(b["Var"]), name=b["Var"],
-                            text=f"{b['R2']:.3f}".replace(".", ","), textposition="outside",
-                            textfont=dict(size=10, family=PLOTLY_FONT),
-                            hovertemplate="<b>%{x}</b><br>R² log: %{y:.3f}<extra></extra>"))
+                                         arrayminus=[b["R2"]-b["lo"]],
+                                         color="#374151", thickness=1.5, width=6),
+                            marker_color=clr[b["Var"]], name=b["Var"],
+                            hovertemplate=("<b>%{y}</b><br>R² log: %{x:.3f}"
+                                           f"<br>IC 95%: {b['lo']:.3f}–{b['hi']:.3f}<extra></extra>")))
                     fig_v.update_layout(**plo(h=300, showlegend=False,
-                                              yaxis=dict(range=[0.83,0.93], gridcolor="#f2f4f7"),
-                                              xaxis=dict(showgrid=False, title="")))
+                                              xaxis=dict(range=[0.80, 0.92], gridcolor="#f2f4f7",
+                                                         title="R² log (maior = melhor)"),
+                                              yaxis=dict(showgrid=False, title="", autorange="reversed")))
+                    for b in bars:
+                        fig_v.add_annotation(x=0.806, y=_vn[b["Var"]], xanchor="left", showarrow=False,
+                                             text=f"<b>{b['R2']:.3f}</b>".replace(".", ","),
+                                             font=dict(size=15, color="#ffffff", family=PLOTLY_FONT))
                     st.plotly_chart(fig_v, use_container_width=True)
+                    st.caption("★ variante do modelo principal. Linha preta = intervalo de confiança de 95%. "
+                               "O eixo começa em 0,80 para destacar a diferença.")
         with cc:
             al = reports.get("alertas", {}).get("classificacao", {})
             if al:
@@ -1319,15 +1329,21 @@ def main():
                             yr = fold["test_years"][0] if "test_years" in fold else "?"
                             wfr.append({"Variante":f"Var {v}","Ano avaliado":str(yr),"Qualidade":fold["R2_log"]})
                 if wfr:
-                    fig_wf = px.line(pd.DataFrame(wfr), x="Ano avaliado", y="Qualidade", color="Variante",
-                                     markers=True,
-                                     color_discrete_map={"Var A":"#93c5fd","Var B":"#5046e5",
-                                                         "Var C":"#a78bfa"})
-                    fig_wf.update_traces(
-                        hovertemplate="<b>%{x}</b><br>R² log: %{y:.3f}<extra></extra>")
-                    fig_wf.update_layout(**plo(h=260,
-                                               xaxis=dict(showgrid=False),
-                                               yaxis=dict(gridcolor="#f2f4f7", title="R² log")))
+                    _wn = {"Var A": "A · treino curto", "Var B": "B · treino longo ★", "Var C": "C · longo com peso"}
+                    _wc = {"Var A": "#9ca3af", "Var B": "#4338ca", "Var C": "#0d9488"}
+                    fig_wf = go.Figure()
+                    for v in ["Var A", "Var B", "Var C"]:
+                        d = [r for r in wfr if r["Variante"] == v]
+                        fig_wf.add_trace(go.Bar(
+                            x=[r["Ano avaliado"] for r in d], y=[r["Qualidade"] for r in d],
+                            name=_wn[v], marker_color=_wc[v],
+                            text=[f"{r['Qualidade']:.2f}".replace(".", ",") for r in d],
+                            textposition="outside", textfont=dict(size=10, family=PLOTLY_FONT),
+                            hovertemplate="<b>%{x}</b><br>R² log: %{y:.3f}<extra>" + _wn[v] + "</extra>"))
+                    fig_wf.update_layout(**plo(h=320, barmode="group", bargap=0.25,
+                                               legend=dict(orientation="h", y=1.12, x=0),
+                                               xaxis=dict(showgrid=False, title="Ano avaliado"),
+                                               yaxis=dict(gridcolor="#f2f4f7", title="R² log", range=[0.5, 1.0])))
                     st.plotly_chart(fig_wf, use_container_width=True)
 
             shap_df = reports.get("shap")
