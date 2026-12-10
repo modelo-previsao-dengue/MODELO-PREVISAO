@@ -893,8 +893,9 @@ def main():
                     title=dict(text="Risco", font=dict(size=11)),
                     tickvals=[0,1,2,3],
                     ticktext=["Baixo","Moderado","Alto","Muito alto"],
-                    tickfont=dict(size=10),
-                    len=.45, thickness=10, x=1.01,
+                    tickfont=dict(size=11),
+                    ticklabelposition="outside right", ticks="outside", ticklen=4,
+                    len=.45, thickness=12, x=1.0, xpad=14,
                     outlinewidth=0,
                 ),
             )
@@ -935,14 +936,14 @@ def main():
                 tbl["Prev"] = tbl["pred_notif"].round(0).astype(int)
                 tbl["Risco"] = tbl["pred_label"]
                 tbl["Limiar%"] = tbl["pct_limiar"].clip(upper=100).round(0)
-                show = tbl[["Mesorregião","uf","Prev","Risco","Limiar%"]].rename(columns={"uf":"UF"})
+                show = tbl[["Mesorregião","Prev","Risco","Limiar%"]]
                 st.dataframe(show, use_container_width=True, hide_index=True,
                              height=min(520, 36*len(show)+38),
                              column_config={
                                  "Limiar%": st.column_config.ProgressColumn(
-                                     "Previsto / limiar de muito alto", min_value=0, max_value=100, format="%.0f%%",
+                                     "% do limiar", min_value=0, max_value=100, format="%.0f%%",
                                      help="Previsão dividida pelo limiar de muito alto (P90 da mesorregião no treino). 100% = barra cheia: a previsão já atingiu o nível Muito alto."),
-                                 "Prev": st.column_config.NumberColumn("Previsão (4 sem.)", format="%d"),
+                                 "Prev": st.column_config.NumberColumn("Previsão", format="%d"),
                              })
 
         c_dl, _ = st.columns([1, 3])
@@ -971,7 +972,9 @@ def main():
         fig_evo.update_layout(**plo(h=280,
                                      xaxis=dict(showgrid=False, title="", nticks=12,
                                                 tickangle=-45, tickfont=dict(size=10)),
-                                     yaxis=dict(gridcolor="#f2f4f7", gridwidth=1, title="")))
+                                     yaxis=dict(gridcolor="#f2f4f7", gridwidth=1, title=f"Mesorregiões (de {view['cod_mesorregiao'].nunique()})"),
+                                     legend=dict(orientation="h", y=1.1, x=0)))
+        st.caption(f"Quantas das {view['cod_mesorregiao'].nunique()} mesorregiões estavam em cada nível de risco, semana a semana. O pico no início de 2024 é a epidemia.")
         st.plotly_chart(fig_evo, use_container_width=True)
 
     # ════════════════════════════════════════════════════════════
